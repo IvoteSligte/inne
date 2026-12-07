@@ -1,9 +1,9 @@
 use Token::*;
 
-use crate::escaped_byte_to_char;
+use crate::{SymbolId, escaped_byte_to_char};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Token<'src> {
+pub enum Token {
     // Keywords
     Func,
     Var,
@@ -24,15 +24,15 @@ pub enum Token<'src> {
     Ref,
     To,
     // Tokens with stored data
-    Ident(&'src str),
-    Int(&'src str),
+    Ident(SymbolId),
+    Int(SymbolId),
     Bool(bool),
     Char(char),
-    String(InneStr<'src>),       // "text"
-    StringStart(InneStr<'src>),  // "text{
-    StringMiddle(InneStr<'src>), // }text{
-    StringEnd(InneStr<'src>),    // }text"
-    Comment(&'src str),
+    String(StringSegment),       // "text"
+    StringStart(StringSegment),  // "text{
+    StringMiddle(StringSegment), // }text{
+    StringEnd(StringSegment),    // }text"
+    Comment(SymbolId),
     // Unary and Binary Operators
     Plus,
     Minus, // Unary+Binary
@@ -75,7 +75,7 @@ pub enum Token<'src> {
     Newline,
 }
 
-impl Token<'_> {
+impl Token {
     pub fn is_keyword(self) -> bool {
         matches!(
             self,
@@ -102,7 +102,7 @@ impl Token<'_> {
         )
     }
 
-    pub fn is_operator(self) -> bool {
+    pub fn is_operator(&self) -> bool {
         matches!(
             self,
             Plus | Minus
@@ -135,7 +135,7 @@ impl Token<'_> {
     }
 }
 
-impl std::fmt::Display for Token<'_> {
+impl std::fmt::Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Func => "func",
@@ -156,17 +156,17 @@ impl std::fmt::Display for Token<'_> {
             Enum => "enum",
             Ref => "ref",
             To => "to",
-            Ident(ident) => ident,
+            Ident(ident) => return ident.with(|str| f.write_str(str)),
             Bool(bool) => return write!(f, "{bool}"),
-            Int(int) => int,
+            Int(int) => return int.with(|str| f.write_str(str)),
             // NOTE: does this escape backslashes? since the input may contain \n, we should not escape backslashes.
             Char(char) => return write!(f, "{char:?}"),
             // NOTE: does this escape backslashes? since the input may contain \n, we should not escape backslashes.
             String(string) => return write!(f, "{string:?}"),
-            StringStart(text) => return write!(f, "\"{}{{", text.original()),
-            StringMiddle(text) => return write!(f, "}}{}{{", text.original()),
-            StringEnd(text) => return write!(f, "}}{}\"", text.original()),
-            Comment(comment) => return write!(f, "{comment}"),
+            StringStart(text) => return text.with_original(|str| write!(f, "\"{str}{{")),
+            StringMiddle(text) => return text.with_original(|str| write!(f, "}}{str}{{")),
+            StringEnd(text) => return text.with_original(|str| write!(f, "}}{str}\"")),
+            Comment(comment) => return comment.with(|str| write!(f, "{str}")),
             Plus => "+",
             Minus => "-",
             Star => "*",
@@ -201,44 +201,52 @@ impl std::fmt::Display for Token<'_> {
             At => "@",
             Hashtag => "#",
             Dollar => "$",
-            Newline => "\\n",
+            Newline => "\n",
         })
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct InneStr<'src>(pub(crate) &'src str);
+pub struct StringSegment(pub(crate) SymbolId);
 
-impl InneStr<'_> {
+impl StringSegment {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.with(str::is_empty)
     }
 
-    pub fn chars(&self) -> impl Iterator<Item = char> {
-        let mut s = self.0;
-        std::iter::from_fn(move || {
-            let Some(c) = s.chars().next() else {
-                return None;
-            };
-            let bytes = s.as_bytes();
-            if c == '\\'
-                && let Some(&escaped) = bytes.get(1)
-            {
-                s = &s[2..];
-                return Some(escaped_byte_to_char(escaped).unwrap());
-            }
-            s = &s[c.len_utf8()..];
-            Some(c)
-        })
+    pub fn with_chars<Ret>(&self, f: impl FnOnce(StringSegmentIter<'_>) -> Ret) -> Ret {
+        self.0.with(|str| f(StringSegmentIter(str)))
     }
 
-    pub fn original(&self) -> &str {
-        self.0
+    pub fn with_original<Ret>(&self, f: impl FnOnce(&str) -> Ret) -> Ret {
+        self.0.with(f)
     }
 }
 
-impl std::fmt::Debug for InneStr<'_> {
+impl std::fmt::Debug for StringSegment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self.0)
+        self.with_original(|str| write!(f, "{str:?}",))
+    }
+}
+
+pub struct StringSegmentIter<'s>(&'s str);
+
+impl Iterator for StringSegmentIter<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let s = &mut self.0;
+        let Some(c) = s.chars().next() else {
+            return None;
+        };
+        let bytes = s.as_bytes();
+        if c == '\\'
+            && let Some(&escaped) = bytes.get(1)
+        {
+            *s = &s[2..];
+            return Some(escaped_byte_to_char(escaped).unwrap());
+        }
+        *s = &s[c.len_utf8()..];
+        Some(c)
     }
 }

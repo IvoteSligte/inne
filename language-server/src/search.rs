@@ -1,9 +1,6 @@
 use inne::{Span, Spanned, hir::*, parser::SpannedToken};
 
-pub fn tokens_find<'src>(
-    tokens: &[SpannedToken<'src>],
-    offset: usize,
-) -> Option<SpannedToken<'src>> {
+pub fn tokens_find(tokens: &[SpannedToken], offset: usize) -> Option<SpannedToken> {
     for token @ (_, span) in tokens {
         if span.contains(offset) {
             return Some(*token);
@@ -13,7 +10,7 @@ pub fn tokens_find<'src>(
 }
 
 /// Returns a list of identifiers with their span, kind, and whether it is a definition or instance.
-pub fn extract_ids<'src>(hir: &Hir<'src>) -> Vec<(Span<'src>, Id, bool)> {
+pub fn extract_idents(hir: &Hir) -> Vec<(Span, Id, bool)> {
     let mut ids = Vec::new();
     stmts_find(&hir.stmts, &mut |span, id, is_def| {
         ids.push((span, id, is_def))
@@ -45,9 +42,10 @@ pub enum Id {
     Unresolved,
 }
 
-pub fn func_find<'src>(func: &Func<'src>, f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn func_find(func: &Func, f: &mut impl FnMut(Span, Id, bool)) {
     let Func {
         id,
+        source_id: _,
         name,
         generics,
         params,
@@ -67,13 +65,17 @@ pub fn func_find<'src>(func: &Func<'src>, f: &mut impl FnMut(Span<'src>, Id, boo
         },
     );
     return_type.as_ref().inspect(|r#type| type_find(r#type, f));
-    stmts_find(body, f);
+    match body {
+        FuncBody::Normal(stmts) => stmts_find(stmts, f),
+        FuncBody::Compiled(_) => {}
+    }
 }
 
-pub fn type_def_find<'src>(type_def: &TypeDef<'src>, f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn type_def_find(type_def: &TypeDef, f: &mut impl FnMut(Span, Id, bool)) {
     match type_def {
         TypeDef::Struct(Struct {
             type_id,
+            source_id: _,
             name,
             generics,
             fields,
@@ -90,6 +92,7 @@ pub fn type_def_find<'src>(type_def: &TypeDef<'src>, f: &mut impl FnMut(Span<'sr
         }
         TypeDef::Enum(Enum {
             type_id,
+            source_id: _,
             name,
             generics,
             variants,
@@ -107,18 +110,12 @@ pub fn type_def_find<'src>(type_def: &TypeDef<'src>, f: &mut impl FnMut(Span<'sr
     }
 }
 
-pub fn type_find<'src>(
-    (r#type, span): &Spanned<'src, Type>,
-    f: &mut impl FnMut(Span<'src>, Id, bool),
-) {
+pub fn type_find((r#type, span): &Spanned<Type>, f: &mut impl FnMut(Span, Id, bool)) {
     type_find_inner((r#type, *span), f)
 }
 
 // TODO: accurately determine and match list element, map key/value and named type generic spans
-pub fn type_find_inner<'src>(
-    (r#type, span): Spanned<'src, &Type>,
-    f: &mut impl FnMut(Span<'src>, Id, bool),
-) {
+pub fn type_find_inner((r#type, span): Spanned<&Type>, f: &mut impl FnMut(Span, Id, bool)) {
     match r#type {
         Type::Nothing => f(span, Id::Nothing, false),
         Type::Int => f(span, Id::Int, false),
@@ -143,18 +140,18 @@ pub fn type_find_inner<'src>(
 }
 
 /// Takes a list of generics definitions.
-pub fn generics_find<'src>(generics: &[Name<'src>], f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn generics_find(generics: &[Name], f: &mut impl FnMut(Span, Id, bool)) {
     generics
         .iter()
         .enumerate()
         .for_each(|(index, generic)| f(generic.1, Id::Generic(index), true))
 }
 
-pub fn stmts_find<'src>(stmts: &[Stmt<'src>], f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn stmts_find(stmts: &[Stmt], f: &mut impl FnMut(Span, Id, bool)) {
     stmts.iter().for_each(|stmt| stmt_find(stmt, f))
 }
 
-pub fn stmt_find<'src>(stmt: &Stmt<'src>, f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn stmt_find(stmt: &Stmt, f: &mut impl FnMut(Span, Id, bool)) {
     match stmt {
         Stmt::VarDecl(var_decl) => f(var_decl.name.1, Id::Var(var_decl.var_id), true),
         Stmt::Expr(expr) => expr_find(expr, f),
@@ -202,14 +199,11 @@ pub fn stmt_find<'src>(stmt: &Stmt<'src>, f: &mut impl FnMut(Span<'src>, Id, boo
     }
 }
 
-pub fn expr_find<'src>((expr, span): &SpannedExpr<'src>, f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn expr_find((expr, span): &SpannedExpr, f: &mut impl FnMut(Span, Id, bool)) {
     expr_find_inner((expr, *span), f)
 }
 
-pub fn expr_find_inner<'src>(
-    (expr, span): Spanned<'src, &Expr<'src>>,
-    f: &mut impl FnMut(Span<'src>, Id, bool),
-) {
+pub fn expr_find_inner((expr, span): Spanned<&Expr>, f: &mut impl FnMut(Span, Id, bool)) {
     match expr {
         Expr::Binary(Binary { op: _, left, right }) => {
             expr_find(left, f);
@@ -291,7 +285,7 @@ pub fn expr_find_inner<'src>(
     }
 }
 
-pub fn pattern_find<'src>(pattern: &Pattern<'src>, f: &mut impl FnMut(Span<'src>, Id, bool)) {
+pub fn pattern_find(pattern: &Pattern, f: &mut impl FnMut(Span, Id, bool)) {
     match pattern {
         Pattern::Variant {
             variant_index: _,

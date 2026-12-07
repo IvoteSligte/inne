@@ -11,16 +11,16 @@ use std::{
     mem::discriminant,
 };
 
-pub struct Interpreter<'a> {
-    types: &'a [TypeInfo<'a>],
-    funcs: &'a [Func<'a>],
+pub struct Interpreter<'ir> {
+    types: &'ir [TypeInfo],
+    funcs: &'ir [Func],
     stack: Vec<ValueOrPtr>,
     frame_start: usize,
     frame_end: usize,
 }
 
-impl<'a> Interpreter<'a> {
-    pub fn run(mir: &'a Mir<'a>) {
+impl<'ir> Interpreter<'ir> {
+    pub fn run(mir: &'ir Mir) {
         let mut _self = Self {
             types: &mir.types,
             funcs: &mir.funcs,
@@ -60,7 +60,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// The caller is expected to allocate enough stack space for this function's stack frame.
-    fn run_func(&mut self, func: &'a Func<'a>) {
+    fn run_func(&mut self, func: &'ir Func) {
         self.run_blocks(&func.blocks);
     }
 

@@ -3,40 +3,58 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{ModuleId, ModulePath};
+use crate::{Package, Source};
 
-fn directory_containing(path: &Path) -> std::io::Result<&Path> {
-    if path.is_dir() {
-        return Ok(path);
-    }
-    if path.is_file() {
-        return Ok(path.parent().unwrap());
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        format!("Not a file or directory path: '{}'", path.display()),
-    ))
-}
+pub mod config;
+
+pub use config::Config;
 
 /// Reads `.inne` files in the same directory as `relative_to`.
 /// `relative_to` may also be a directory path itself.
 ///
-/// Returns a path to the project root directory and the modules in the project as (ID, text) pairs.
-pub fn read_modules(relative_to: &Path) -> std::io::Result<(&Path, Vec<(ModuleId, String)>)> {
+/// Returns all the files in the project in the [Context], a list [SourceId]s for modules,
+/// the parsed config (if any), and a path to the project root directory.
+pub fn read_project(relative_to: &Path) -> std::io::Result<(&Path, Vec<Source>, Option<Config>)> {
     let path = relative_to.as_ref();
     let root_dir_path = directory_containing(path)?;
-    // TODO: nested folders
-    let mut files = Vec::new();
+    let mut modules = Vec::new();
+    let mut config = None;
 
+    // TODO: nested folders
     for result in std::fs::read_dir(root_dir_path)? {
         let path = result?.path();
-        if ModulePath::is_module_file(&path) {
-            let source = std::fs::read_to_string(&path)?;
-            let id = ModuleId::new(path.strip_prefix(root_dir_path).unwrap());
-            files.push((id, source));
+        if crate::is_module_file(&path) {
+            let relative_path = path_to_str(path.strip_prefix(root_dir_path).unwrap())?;
+            if !crate::is_module_path(crate::strip_extension(relative_path)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidFilename,
+                    format!("invalid .inne module path: '{relative_path}'"),
+                ));
+            }
+            let text = std::fs::read_to_string(&path)?;
+            modules.push(Source {
+                path: relative_path.to_string(),
+                text,
+            });
+        }
+        if crate::is_config_file(&path) {
+            let text = std::fs::read_to_string(&path)?;
+            config = Some(
+                Config::from_str(&text)
+                    .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?,
+            );
         }
     }
-    Ok((root_dir_path, files))
+    Ok((root_dir_path, modules, config))
+}
+
+fn path_to_str(path: &Path) -> std::io::Result<&str> {
+    path.as_os_str().to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidFilename,
+            format!("filename '{}' is not valid unicode", path.display()),
+        )
+    })
 }
 
 /// Tries to find a file named `main.inne` in the current directory and parent directories.
@@ -61,4 +79,24 @@ pub fn find_root(relative_to: Option<&Path>) -> std::io::Result<Option<PathBuf>>
         };
         dir = parent_dir;
     }
+}
+
+pub fn load_dependencies(config: &Config) -> Vec<Package> {
+    if config.dependencies().is_empty() {
+        return Vec::new();
+    }
+    todo!()
+}
+
+fn directory_containing(path: &Path) -> std::io::Result<&Path> {
+    if path.is_dir() {
+        return Ok(path);
+    }
+    if path.is_file() {
+        return Ok(path.parent().unwrap());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("Not a file or directory path: '{}'", path.display()),
+    ))
 }

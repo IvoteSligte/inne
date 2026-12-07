@@ -1,75 +1,101 @@
-use parser::{LexError, ParseError};
+use parser::{LexError, ParseError, SourceId};
 
 use ariadne::{Color, FnCache, Label, Report, ReportKind, Source};
 
-pub use parser::Span;
+pub use parser::{Context, Span};
 
-pub struct Error<'a> {
+pub struct Error {
     pub message: String,
-    pub span: Span<'a>,
-    pub contexts: Vec<(String, Span<'a>)>,
+    pub span: Span,
+    pub contexts: Vec<(String, Span)>,
 }
 
-impl<'a> Error<'a> {
-    pub fn from_lex_error((message, span): LexError<'a>) -> Self {
-        Self {
-            message: format!("{message}"),
-            span,
-            contexts: Vec::new(),
-        }
+impl Error {
+    pub fn new(message: impl ToString, span: Span) -> Self {
+        Self::new_with_contexts(message, span, Vec::new())
     }
 
-    pub fn from_parse_error((message, span): ParseError<'a>) -> Self {
-        Self {
+    pub fn new_with_context(
+        message: impl ToString,
+        span: Span,
+        context_message: impl ToString,
+        context_span: Span,
+    ) -> Self {
+        Self::new_with_contexts(
             message,
             span,
-            contexts: Vec::new(),
+            vec![(context_message.to_string(), context_span)],
+        )
+    }
+
+    pub fn new_with_contexts(
+        message: impl ToString,
+        span: Span,
+        contexts: Vec<(String, Span)>,
+    ) -> Self {
+        Self {
+            message: message.to_string(),
+            span,
+            contexts,
         }
     }
 
-    pub fn source(&self) -> &'a str {
+    pub fn from_lex_error((message, span): LexError) -> Self {
+        Self::new(format!("{message}"), span)
+    }
+
+    pub fn from_parse_error((message, span): ParseError) -> Self {
+        Self::new(message, span)
+    }
+
+    pub fn source(&self) -> SourceId {
         self.span.source
     }
 
+    /// Requires an activate [Context]
     pub fn eprint(&self) {
-        let Span {
-            filename, source, ..
-        } = self.span;
-        // ariadne::sources has lifetime issues that are resolved by inlining it.
-        let sources = {
-            let iter = [(filename, source)];
-            FnCache::new((move |id| Err(format!("Failed to fetch source '{}'", id))) as fn(&_) -> _)
+        self.span.source.with(|span_source| {
+            let text = &span_source.text;
+            let path = &span_source.path;
+
+            // ariadne::sources has lifetime issues that are resolved by inlining the function.
+            let sources = {
+                let iter = [(path, text)];
+                FnCache::new(
+                    (move |id| Err(format!("Failed to fetch source '{}'", id))) as fn(&_) -> _,
+                )
                 .with_sources(
                     iter.into_iter()
                         .map(|(id, s)| (id, Source::from(s)))
                         .collect(),
                 )
-        };
-        Report::build(ReportKind::Error, (filename, self.span.into_range()))
-            .with_config(ariadne::Config::new().with_index_type(ariadne::IndexType::Byte))
-            .with_message(&self.message)
-            .with_label(
-                Label::new((filename, self.span.into_range()))
-                    .with_message(&self.message)
-                    .with_color(Color::Red),
-            )
-            .with_labels(self.contexts.iter().map(|(message, span)| {
-                Label::new((filename, span.into_range()))
-                    .with_message(message)
-                    .with_color(Color::Yellow)
-            }))
-            .finish()
-            .eprint(sources)
-            .unwrap()
+            };
+            Report::build(ReportKind::Error, (path, self.span.range()))
+                .with_config(ariadne::Config::new().with_index_type(ariadne::IndexType::Byte))
+                .with_message(&self.message)
+                .with_label(
+                    Label::new((path, self.span.range()))
+                        .with_message(&self.message)
+                        .with_color(Color::Red),
+                )
+                .with_labels(self.contexts.iter().map(|(message, span)| {
+                    Label::new((path, span.range()))
+                        .with_message(message)
+                        .with_color(Color::Yellow)
+                }))
+                .finish()
+                .eprint(sources)
+                .unwrap()
+        })
     }
 }
 
 /// Helper type for managing error messages.
-pub struct Errors<'a> {
-    inner: Vec<Error<'a>>,
+pub struct Errors {
+    inner: Vec<Error>,
 }
 
-impl<'a> Errors<'a> {
+impl Errors {
     pub fn new() -> Self {
         Self { inner: Vec::new() }
     }
@@ -78,38 +104,36 @@ impl<'a> Errors<'a> {
         self.inner.is_empty()
     }
 
-    pub fn add(&mut self, message: impl ToString, span: Span<'a>) {
-        self.add_with_contexts(message, span, Vec::new());
+    pub fn add(&mut self, message: impl ToString, span: Span) {
+        self.inner.push(Error::new(message, span));
     }
 
     pub fn add_with_contexts(
         &mut self,
         message: impl ToString,
-        span: Span<'a>,
-        contexts: Vec<(String, Span<'a>)>,
+        span: Span,
+        contexts: Vec<(String, Span)>,
     ) {
-        self.inner.push(Error {
-            message: message.to_string(),
-            span,
-            contexts,
-        });
+        self.inner
+            .push(Error::new_with_contexts(message, span, contexts));
     }
 
     pub fn add_with_context(
         &mut self,
         message: impl ToString,
-        span: Span<'a>,
+        span: Span,
         context_message: impl ToString,
-        context_span: Span<'a>,
+        context_span: Span,
     ) {
-        self.add_with_contexts(
+        self.inner.push(Error::new_with_context(
             message,
             span,
-            vec![(context_message.to_string(), context_span)],
-        );
+            context_message,
+            context_span,
+        ))
     }
 
-    pub fn into_inner(self) -> Vec<Error<'a>> {
+    pub fn into_inner(self) -> Vec<Error> {
         self.inner
     }
 }

@@ -1,23 +1,53 @@
-use crate::{Span, Spanned, SpannedToken, Token, ast::*};
+use crate::{Context, Span, Spanned, SpannedToken, Token, ast::*};
 
 // TODO: error recovery and consequently prevent duplicate error messages
 // TODO: list/map/struct/enum pattern matching in variable declarations
 
-pub type ParseError<'a> = (String, Span<'a>);
+pub type ParseError = (String, Span);
 
-const PARENS: (Token<'static>, Token<'static>) = (Token::LParen, Token::RParen);
-const BRACKETS: (Token<'static>, Token<'static>) = (Token::LBracket, Token::RBracket);
-const BRACES: (Token<'static>, Token<'static>) = (Token::LBrace, Token::RBrace);
-const ANGLES: (Token<'static>, Token<'static>) = (Token::LAngle, Token::RAngle);
+pub fn parse(
+    context: &Context,
+    source: impl IntoIterator<Item = SpannedToken>,
+) -> (Ast, Vec<ParseError>) {
+    context.with(|| {
+        let mut source = source
+            .into_iter()
+            .filter(|(token, _)| !matches!(token, Token::Comment(_)))
+            .collect::<Vec<_>>();
+        filter_newlines(&mut source);
+        let mut errors = Vec::new();
+        let mut parser = Parser {
+            src: &source,
+            errors: &mut errors,
+            end: 0,
+        };
+        // This check allows us to assume that source[0] is valid.
+        let stmts = parser.repeated(Parser::stmt);
+        let end = parser.end;
+        if end < source.len() && errors.is_empty() {
+            errors.push((
+                format!("Expected function, struct, variable declaration, import or expression"),
+                source[end].1,
+            ));
+        }
+        let ast = Ast { stmts };
+        (ast, errors)
+    })
+}
 
-struct Parser<'parent, 'src> {
-    src: &'parent [SpannedToken<'src>],
-    errors: &'parent mut Vec<ParseError<'src>>,
+const PARENS: (Token, Token) = (Token::LParen, Token::RParen);
+const BRACKETS: (Token, Token) = (Token::LBracket, Token::RBracket);
+const BRACES: (Token, Token) = (Token::LBrace, Token::RBrace);
+const ANGLES: (Token, Token) = (Token::LAngle, Token::RAngle);
+
+struct Parser<'parent> {
+    src: &'parent [SpannedToken],
+    errors: &'parent mut Vec<ParseError>,
     end: usize,
 }
 
-impl<'parent, 'src> Parser<'parent, 'src> {
-    fn atomic<T>(&mut self, func: impl FnOnce(&mut Parser<'_, 'src>) -> Option<T>) -> Option<T> {
+impl<'parent> Parser<'parent> {
+    fn atomic<T>(&mut self, func: impl FnOnce(&mut Parser<'_>) -> Option<T>) -> Option<T> {
         let mut _self = Parser {
             end: self.end,
             src: self.src,
@@ -30,9 +60,9 @@ impl<'parent, 'src> Parser<'parent, 'src> {
 
     fn spanned<T>(
         &mut self,
-        func: impl FnOnce(&mut Parser<'_, 'src>) -> Option<T>,
-    ) -> Option<Spanned<'src, T>> {
-        let start_span = self.src.get(self.end)?.1;
+        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
+    ) -> Option<Spanned<T>> {
+        let start_span = &self.src.get(self.end)?.1;
         func(self).map(|value| {
             let end_span = self.src[self.end - 1].1;
             let span = start_span.union(end_span);
@@ -42,8 +72,8 @@ impl<'parent, 'src> Parser<'parent, 'src> {
 
     fn atomic_spanned<T>(
         &mut self,
-        func: impl FnOnce(&mut Parser<'_, 'src>) -> Option<T>,
-    ) -> Option<Spanned<'src, T>> {
+        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
+    ) -> Option<Spanned<T>> {
         self.atomic(|s| s.spanned(func))
     }
 
@@ -51,8 +81,8 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     fn parse_binary(
         &mut self,
         op_map: impl Fn(Token) -> Option<BinaryOp>,
-        func: impl Fn(&mut Parser<'_, 'src>) -> Option<SpannedExpr<'src>>,
-    ) -> Option<SpannedExpr<'src>> {
+        func: impl Fn(&mut Parser<'_>) -> Option<SpannedExpr>,
+    ) -> Option<SpannedExpr> {
         let mut left = func(self)?;
         while let Some(op) = self.take_if_map(&op_map) {
             let right = func(self)?;
@@ -72,17 +102,17 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     fn must<T>(
         &mut self,
         label: &'static str,
-        func: impl FnOnce(&mut Parser<'_, 'src>) -> Option<T>,
+        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
     ) -> Option<T> {
         let maybe = self.atomic(func);
         if maybe.is_none() && !self.src.is_empty() && self.errors.is_empty() {
             let span = match self.src.get(self.end) {
-                Some((_, span)) => *span,
+                Some((_, span)) => span.clone(),
                 None => {
                     let (_, last_span) = self.src.last().unwrap();
                     Span {
                         start: last_span.end - 1,
-                        ..*last_span
+                        ..last_span.clone()
                     }
                 }
             };
@@ -91,35 +121,33 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         maybe
     }
 
-    fn must_token(&mut self, token: Token<'src>) -> Option<SpannedToken<'src>> {
+    fn must_token(&mut self, token: Token) -> Option<SpannedToken> {
         let maybe = self.take_if_eq(token);
         if maybe.is_none() {
-            let span = self.src[self.end].1;
+            let span = self.src[self.end].1.clone();
             self.errors
                 .push((format!("Expected token '{token}'"), span));
         }
         maybe
     }
 
-    fn peek(&self) -> Option<SpannedToken<'src>> {
+    fn peek(&self) -> Option<SpannedToken> {
         self.remaining().iter().copied().next()
     }
 
-    fn remaining(&self) -> &[SpannedToken<'src>] {
+    fn remaining(&self) -> &[SpannedToken] {
         &self.src[self.end..]
     }
 
     #[must_use]
-    fn take_if_map<T>(
-        &mut self,
-        pred: impl Fn(Token<'src>) -> Option<T>,
-    ) -> Option<Spanned<'src, T>> {
+    fn take_if_map<T>(&mut self, pred: impl Fn(Token) -> Option<T>) -> Option<Spanned<T>> {
         if !self.errors.is_empty() {
             return None;
         }
         if let Some((token, span)) = self.peek()
             && let Some(value) = pred(token)
         {
+            let span = span.clone();
             self.end += 1;
             Some((value, span))
         } else {
@@ -128,18 +156,18 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     }
 
     #[must_use]
-    fn take_if(&mut self, pred: impl Fn(Token<'src>) -> bool) -> Option<SpannedToken<'src>> {
-        self.take_if_map(|t| pred(t).then_some(t))
+    fn take_if(&mut self, pred: impl Fn(Token) -> bool) -> Option<SpannedToken> {
+        self.take_if_map(|t| pred(t).then(|| t))
     }
 
     #[must_use]
-    fn take_if_eq(&mut self, token: Token<'src>) -> Option<SpannedToken<'src>> {
+    fn take_if_eq(&mut self, token: Token) -> Option<SpannedToken> {
         self.take_if(|t| t == token)
     }
 
     fn delimited_by<T>(
         &mut self,
-        (opening, closing): (Token<'src>, Token<'src>),
+        (opening, closing): (Token, Token),
         func: impl Fn(&mut Self) -> T,
     ) -> Option<T> {
         debug_assert_ne!(opening, closing); // This is basically never desirable, but an easy mistake to make.
@@ -161,7 +189,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     /// Allows a trailing separator.
     fn separated_by<T>(
         &mut self,
-        separator: impl Fn(Token<'src>) -> bool,
+        separator: impl Fn(Token) -> bool,
         func: impl Fn(&mut Self) -> Option<T>,
     ) -> Vec<T> {
         let Some(first) = func(self) else {
@@ -192,7 +220,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
 
     // --- Inne-specific methods ---
 
-    fn ident(&mut self) -> Option<Spanned<'src, &'src str>> {
+    fn ident(&mut self) -> Option<Name> {
         let (token, span) = self.take_if(|t| matches!(t, Token::Ident(_)))?;
         match token {
             Token::Ident(name) => Some((name, span)),
@@ -200,7 +228,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         }
     }
 
-    fn r#type(&mut self) -> Option<SpannedType<'src>> {
+    fn r#type(&mut self) -> Option<SpannedType> {
         self.atomic_spanned(|s| {
             let name = s.ident()?;
             let generics = s
@@ -210,7 +238,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn param(&mut self) -> Option<Param<'src>> {
+    fn param(&mut self) -> Option<Param> {
         let name = self.ident()?;
         let _ = self.take_if_eq(Token::Colon);
         let reference = self.take_if_eq(Token::Ref).map(|(_, span)| span);
@@ -222,14 +250,14 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn field(&mut self) -> Option<Field<'src>> {
+    fn field(&mut self) -> Option<Field> {
         let name = self.ident()?;
         let _ = self.take_if_eq(Token::Colon);
         let r#type = self.must("field type", |s| s.r#type())?;
         Some(Field { name, r#type })
     }
 
-    fn variant(&mut self) -> Option<Variant<'src>> {
+    fn variant(&mut self) -> Option<Variant> {
         let name = self.ident()?;
         self.atomic(|s| {
             let payload = s
@@ -239,16 +267,16 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn generics(&mut self) -> Vec<Name<'src>> {
+    fn generics(&mut self) -> Vec<Name> {
         self.delimited_by(ANGLES, |s| s.separated_by_default(Parser::ident))
             .unwrap_or_default()
     }
 
-    fn block(&mut self) -> Option<Vec<Stmt<'src>>> {
+    fn block(&mut self) -> Option<Vec<Stmt>> {
         self.atomic(|s| s.delimited_by(BRACES, |s| s.repeated(Parser::stmt)))
     }
 
-    fn import(&mut self) -> Option<Stmt<'src>> {
+    fn import(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Import)?;
         let path = self.must("import path", |s| {
             s.spanned(|s| {
@@ -259,7 +287,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         Some(Stmt::Import(Import { path }))
     }
 
-    fn func(&mut self) -> Option<Stmt<'src>> {
+    fn func(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Func)?;
         let name = self.must("function name", |s| s.ident())?;
         let generics = self.generics();
@@ -278,7 +306,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         }))
     }
 
-    fn r#struct(&mut self) -> Option<Stmt<'src>> {
+    fn r#struct(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Struct)?;
         let name = self.must("struct name", |s| s.ident())?;
         let generics = self.generics();
@@ -292,7 +320,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         }))
     }
 
-    fn r#enum(&mut self) -> Option<Stmt<'src>> {
+    fn r#enum(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Enum)?;
         let name = self.must("enum name", |s| s.ident())?;
         let generics = self.generics();
@@ -306,7 +334,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         }))
     }
 
-    fn var_decl(&mut self) -> Option<Stmt<'src>> {
+    fn var_decl(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Var)?;
         let name = self.must("variable name", |s| s.ident())?;
         self.must("=", |s| s.take_if_eq(Token::Eq))?;
@@ -314,7 +342,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         Some(Stmt::VarDecl(VarDecl { name, value }))
     }
 
-    fn r#if(&mut self) -> Option<Stmt<'src>> {
+    fn r#if(&mut self) -> Option<Stmt> {
         let (cond, then) = self.if_stmt_head()?;
         let mut else_ifs = Vec::new();
         let mut r#else = None;
@@ -334,14 +362,14 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         }))
     }
 
-    fn if_stmt_head(&mut self) -> Option<(SpannedExpr<'src>, Block<'src>)> {
+    fn if_stmt_head(&mut self) -> Option<(SpannedExpr, Block)> {
         self.take_if_eq(Token::If)?;
         let cond = self.must("condition", |s| s.expr())?;
         let then = self.must("block", |s| s.block())?;
         Some((cond, then))
     }
 
-    fn r#match(&mut self) -> Option<Stmt<'src>> {
+    fn r#match(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Match)?;
         let expr = self.must("match value", |s| s.expr())?;
         let arms = self.must("match body", |s| {
@@ -356,7 +384,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         Some(Stmt::Match(Match { expr, arms }))
     }
 
-    fn pattern(&mut self) -> Option<Pattern<'src>> {
+    fn pattern(&mut self) -> Option<Pattern> {
         let name = self.ident()?;
         Some(Pattern::Variant {
             name,
@@ -368,7 +396,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn r#for(&mut self) -> Option<Stmt<'src>> {
+    fn r#for(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::For)?;
         let var = self.must("variable name", |s| s.ident())?;
         self.must_token(Token::In)?;
@@ -393,20 +421,20 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         Some(Stmt::For(For { var, iter, body }))
     }
 
-    fn r#while(&mut self) -> Option<Stmt<'src>> {
+    fn r#while(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::While)?;
         let cond = self.must("condition", |s| s.expr())?;
         let body = self.must("loop body", |s| s.block())?;
         Some(Stmt::While(While { cond, body }))
     }
 
-    fn r#loop(&mut self) -> Option<Stmt<'src>> {
+    fn r#loop(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Loop)?;
         let body = self.must("loop body", |s| s.block())?;
         Some(Stmt::Loop(Loop { body }))
     }
 
-    fn assign(&mut self) -> Option<Stmt<'src>> {
+    fn assign(&mut self) -> Option<Stmt> {
         // Atomic because both assign and expr start with an expression.
         self.atomic(|s| {
             let target = s.expr()?;
@@ -424,7 +452,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn stmt(&mut self) -> Option<Stmt<'src>> {
+    fn stmt(&mut self) -> Option<Stmt> {
         self.import()
             .or_else(|| self.func())
             .or_else(|| self.r#struct())
@@ -453,18 +481,14 @@ impl<'parent, 'src> Parser<'parent, 'src> {
                 Some(Stmt::Break(span))
             })
             .and_then(|stmt| {
-                if self
-                    .src
-                    .get(self.end)
-                    .is_some_and(|(token, _)| *token != Token::RBrace)
-                {
+                if self.peek().is_some_and(|(token, _)| token != Token::RBrace) {
                     self.take_if_eq(Token::Newline)?;
                 }
                 Some(stmt)
             })
     }
 
-    fn call(&mut self) -> Option<SpannedExpr<'src>> {
+    fn call(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let name = s.ident()?;
             let args = s.delimited_by(PARENS, |s| s.separated_by_default(Parser::expr))?;
@@ -473,7 +497,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     }
 
     // TODO: make specifying more than one type instead of [<type>] report a nice error message
-    fn list(&mut self) -> Option<SpannedExpr<'src>> {
+    fn list(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             s.delimited_by(BRACKETS, |s| {
                 let elements = s.separated_by_default(Parser::expr);
@@ -489,7 +513,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
     }
 
     // TODO: make specifying only one type instead of {<key, value>} report a nice error message
-    fn map_(&mut self) -> Option<SpannedExpr<'src>> {
+    fn map_(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             s.delimited_by(BRACES, |s| {
                 let pairs = s.separated_by_default(|s| {
@@ -519,7 +543,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn struct_literal(&mut self) -> Option<SpannedExpr<'src>> {
+    fn struct_literal(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let name = s.ident()?;
             s.take_if_eq(Token::Colon)?;
@@ -535,7 +559,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn variant_literal(&mut self) -> Option<SpannedExpr<'src>> {
+    fn variant_literal(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let enum_name = s.ident()?;
             s.take_if_eq(Token::Colon)?;
@@ -549,16 +573,16 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn format_string(&mut self) -> Option<SpannedExpr<'src>> {
+    fn format_string(&mut self) -> Option<SpannedExpr> {
         self.spanned(|s| {
             let text = s.take_if_map(|token| match token {
-                Token::StringStart(text) => Some(text),
+                Token::StringStart(text) => Some(text.clone()),
                 _ => None,
             })?;
             let expr = s.must("value", |s| s.expr())?;
             let mut segments = vec![(text, expr)];
             while let Some(text) = s.take_if_map(|token| match token {
-                Token::StringMiddle(text) => Some(text),
+                Token::StringMiddle(text) => Some(text.clone()),
                 _ => None,
             }) {
                 let expr = s.must("value", |s| s.expr())?;
@@ -566,7 +590,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
             }
             let end_text = s.must("format string end", |s| {
                 s.take_if_map(|token| match token {
-                    Token::StringEnd(text) => Some(text),
+                    Token::StringEnd(text) => Some(text.clone()),
                     _ => None,
                 })
             })?;
@@ -574,7 +598,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn atom(&mut self) -> Option<SpannedExpr<'src>> {
+    fn atom(&mut self) -> Option<SpannedExpr> {
         self.call()
             .or_else(|| self.list())
             .or_else(|| self.map_())
@@ -596,7 +620,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
             })
     }
 
-    fn index_or_member_or_atom(&mut self) -> Option<SpannedExpr<'src>> {
+    fn index_or_member_or_atom(&mut self) -> Option<SpannedExpr> {
         let mut left = self.atom()?;
         loop {
             if let Some((index, _)) =
@@ -630,7 +654,7 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         Some(left)
     }
 
-    fn unary(&mut self) -> Option<SpannedExpr<'src>> {
+    fn unary(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let op = s.take_if_map(|t| match t {
                 Token::Minus => Some(UnaryOp::Neg),
@@ -642,14 +666,14 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         })
     }
 
-    fn unary_or_index_or_member_or_atom(&mut self) -> Option<SpannedExpr<'src>> {
+    fn unary_or_index_or_member_or_atom(&mut self) -> Option<SpannedExpr> {
         self.unary().or_else(|| self.index_or_member_or_atom())
     }
 
-    fn binary_or_unary_or_index_or_member_or_atom(&mut self) -> Option<SpannedExpr<'src>> {
+    fn binary_or_unary_or_index_or_member_or_atom(&mut self) -> Option<SpannedExpr> {
         macro_rules! parser {
             ($name:ident, match { $($tok:ident => $op:ident),*$(,)? }, $prev:expr$(,)?) => {
-                fn $name<'src>(s: &mut Parser<'_, 'src>) -> Option<SpannedExpr<'src>> {
+                fn $name(s: &mut Parser<'_>) -> Option<SpannedExpr> {
                     s.parse_binary(
                         |op| match op {
                             $(Token::$tok => Some(BinaryOp::$op),)*
@@ -673,23 +697,23 @@ impl<'parent, 'src> Parser<'parent, 'src> {
         or(self)
     }
 
-    fn expr(&mut self) -> Option<SpannedExpr<'src>> {
+    fn expr(&mut self) -> Option<SpannedExpr> {
         self.binary_or_unary_or_index_or_member_or_atom()
     }
 }
 
 /// Assumes that the input does not contain comments.
-fn filter_newlines<'src>(tokens: &mut Vec<SpannedToken<'src>>) {
+fn filter_newlines(tokens: &mut Vec<SpannedToken>) {
     use Token::*;
 
     let mut dst = 0;
     let mut maybe_prev = None; // The previous retained token, if any.
     for src in 0..tokens.len() {
-        let (token, _) = tokens[src];
+        let (token, _) = &tokens[src];
         debug_assert!(!matches!(token, Comment(_)));
-        if token != Token::Newline {
+        if *token != Token::Newline {
             tokens[dst] = tokens[src];
-            maybe_prev = Some(tokens[src].0);
+            maybe_prev = Some(&tokens[src].0);
             dst += 1;
             continue;
         }
@@ -713,36 +737,10 @@ fn filter_newlines<'src>(tokens: &mut Vec<SpannedToken<'src>>) {
             })
         {
             tokens[dst] = tokens[src];
-            maybe_prev = Some(tokens[src].0);
+            maybe_prev = Some(&tokens[src].0);
             dst += 1;
             continue;
         }
     }
     tokens.truncate(dst);
-}
-
-pub fn parse<'src>(source: &[SpannedToken<'src>]) -> (Ast<'src>, Vec<ParseError<'src>>) {
-    let mut source = source
-        .iter()
-        .copied()
-        .filter(|(token, _)| !matches!(token, Token::Comment(_)))
-        .collect::<Vec<_>>();
-    filter_newlines(&mut source);
-    let mut errors = Vec::new();
-    let mut parser = Parser {
-        src: &source,
-        errors: &mut errors,
-        end: 0,
-    };
-    // This check allows us to assume that source[0] is valid.
-    let stmts = parser.repeated(Parser::stmt);
-    let end = parser.end;
-    if end < source.len() && errors.is_empty() {
-        errors.push((
-            format!("Expected function, struct, variable declaration, import or expression"),
-            source[end].1,
-        ));
-    }
-    let ast = Ast { stmts };
-    (ast, errors)
 }

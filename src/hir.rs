@@ -1,21 +1,18 @@
 use std::{
     collections::{HashMap, HashSet},
     num::IntErrorKind,
-    ops::Deref,
-    path::Path,
 };
 
 use crate::{
-    Ast, Error, Errors, Span, Spanned, ast, path::ModuleId, path::ModulePath, usize_newtype,
-    util::write_comma_separated, value::Int,
+    Ast, Context, Error, Errors, Package, SourceId, Span, Spanned, StringSegment, SymbolId, ast,
+    is_root_module_path, mir, package, util::write_comma_separated, value::Int,
 };
 
-pub use crate::ast::{AssignOp, BinaryOp, Name, SpannedStr, UnaryOp};
+pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
 
 pub mod display;
 
 pub(crate) use display::Display;
-use parser::{InneStr, SpannedInneStr};
 
 // TODO: warn if expression used as statement does not have any side-effects
 // TODO: warn for unused expression return value
@@ -23,8 +20,14 @@ use parser::{InneStr, SpannedInneStr};
 // TODO: error message context for variable accessed from a different scope
 // TODO: split into true two-pass approach (function/type registration and "the rest")
 
-usize_newtype!(VarId);
-usize_newtype!(FuncId);
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub VarId with Display
+}
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub FuncId with Display
+}
 
 impl VarId {
     pub const UNKNOWN: Self = Self(usize::MAX);
@@ -39,43 +42,50 @@ impl FuncId {
     pub const REMOVE_AT: Self = Self(usize::MAX - 6);
 }
 
-pub struct Hir<'src> {
+pub struct Hir {
     /// Essentially `HashMap<DefId, DefInfo>`, but all [DefId]`s are consecutive.
-    pub vars: Vec<Name<'src>>,
-    pub funcs: Vec<Func<'src>>,
-    pub types: Vec<TypeDef<'src>>,
-    pub stmts: Vec<Stmt<'src>>,
+    pub vars: Vec<Name>,
+    pub funcs: Vec<Func>,
+    pub types: Vec<TypeDef>,
+    pub stmts: Vec<Stmt>,
 }
 
-pub enum Stmt<'src> {
-    VarDecl(VarDecl<'src>),
-    Expr(SpannedExpr<'src>),
-    Assign(Assign<'src>),
-    If(If<'src>),
-    Match(Match<'src>),
-    For(For<'src>),
-    While(While<'src>),
-    Loop(Loop<'src>),
-    Break(Span<'src>),
-    Continue(Span<'src>),
-    Return(Spanned<'src, Option<SpannedExpr<'src>>>),
+pub enum Stmt {
+    VarDecl(VarDecl),
+    Expr(SpannedExpr),
+    Assign(Assign),
+    If(If),
+    Match(Match),
+    For(For),
+    While(While),
+    Loop(Loop),
+    Break(Span),
+    Continue(Span),
+    Return(Spanned<Option<SpannedExpr>>),
 }
 
-pub type Block<'src> = Vec<Stmt<'src>>;
+pub type Block = Vec<Stmt>;
 
-pub struct Func<'src> {
+pub struct Func {
     pub id: FuncId,
-    pub name: Name<'src>,
-    pub generics: Vec<Name<'src>>,
-    pub params: Vec<Param<'src>>,
-    pub return_type: Option<Spanned<'src, Type>>,
-    pub body: Block<'src>,
+    pub source_id: SourceId,
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub params: Vec<Param>,
+    pub return_type: Option<Spanned<Type>>,
+    pub body: FuncBody,
 }
 
-pub struct Param<'src> {
+pub enum FuncBody {
+    Normal(Block),
+    Compiled(mir::Func),
+}
+
+#[derive(Clone)]
+pub struct Param {
     pub var_id: VarId,
-    pub name: Name<'src>,
-    pub r#type: Spanned<'src, Type>,
+    pub name: Name,
+    pub r#type: Spanned<Type>,
 }
 
 const NOTHING_RETURN_TYPE: Spanned<Type> = (
@@ -83,13 +93,12 @@ const NOTHING_RETURN_TYPE: Spanned<Type> = (
     Span {
         start: 0,
         end: 0,
-        filename: "<filename>",
-        source: "<source>",
+        source: SourceId::DEFAULT,
     },
 );
 
-impl<'src> Func<'src> {
-    pub fn into_parts(&self) -> (FuncSignature<'_, 'src>, &Block<'src>) {
+impl Func {
+    pub fn into_parts(&self) -> (FuncSignature<'_>, &FuncBody) {
         (
             FuncSignature {
                 name: self.name,
@@ -101,7 +110,7 @@ impl<'src> Func<'src> {
         )
     }
 
-    pub fn into_parts_mut(&mut self) -> (FuncSignature<'_, 'src>, &mut Block<'src>) {
+    pub fn into_parts_mut(&mut self) -> (FuncSignature<'_>, &mut FuncBody) {
         (
             FuncSignature {
                 name: self.name,
@@ -114,59 +123,86 @@ impl<'src> Func<'src> {
     }
 }
 
-pub struct FuncSignature<'hir, 'src> {
-    pub name: Name<'src>,
-    pub generics: &'hir [Name<'src>],
-    pub params: &'hir [Param<'src>],
-    pub return_type: &'hir Spanned<'src, Type>,
+pub struct FuncSignature<'hir> {
+    pub name: Name,
+    pub generics: &'hir [Name],
+    pub params: &'hir [Param],
+    pub return_type: &'hir Spanned<Type>,
 }
 
-pub enum TypeDef<'src> {
-    Struct(Struct<'src>),
-    Enum(Enum<'src>),
+#[derive(Debug, Clone)]
+pub enum TypeDef {
+    Struct(Struct),
+    Enum(Enum),
 }
 
-impl TypeDef<'_> {
-    pub fn name(&self) -> Name<'_> {
-        match self {
-            TypeDef::Struct(r#struct) => r#struct.name,
-            TypeDef::Enum(r#enum) => r#enum.name,
+macro_rules! get_field {
+    ($self:expr, $field:ident) => {
+        match $self {
+            TypeDef::Struct(r#struct) => r#struct.$field,
+            TypeDef::Enum(r#enum) => r#enum.$field,
         }
+    };
+}
+
+impl TypeDef {
+    pub fn name(&self) -> Name {
+        get_field!(self, name)
+    }
+
+    pub fn source_id(&self) -> SourceId {
+        get_field!(self, source_id)
+    }
+
+    pub fn type_id(&self) -> TypeId {
+        get_field!(self, type_id)
     }
 }
 
 #[derive(Clone, Copy)]
-pub enum AstTypeDef<'ast, 'src> {
-    Struct(&'ast ast::Struct<'src>),
-    Enum(&'ast ast::Enum<'src>),
+pub enum AstTypeDef<'ast> {
+    Struct(&'ast ast::Struct),
+    Enum(&'ast ast::Enum),
 }
 
-pub struct Struct<'src> {
+#[derive(Debug, Clone)]
+pub struct Struct {
     pub type_id: TypeId,
-    pub name: Name<'src>,
-    pub generics: Vec<Name<'src>>,
-    pub fields: Vec<Field<'src>>,
+    pub source_id: SourceId,
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub fields: Vec<Field>,
 }
 
-pub struct Field<'src> {
-    pub name: Name<'src>,
-    pub r#type: Spanned<'src, Type>,
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: Name,
+    pub r#type: Spanned<Type>,
 }
 
-pub struct Enum<'src> {
+#[derive(Debug, Clone)]
+pub struct Enum {
     pub type_id: TypeId,
-    pub name: Name<'src>,
-    pub generics: Vec<Name<'src>>,
-    pub variants: Vec<Variant<'src>>,
+    pub source_id: SourceId,
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub variants: Vec<Variant>,
 }
 
-pub struct Variant<'src> {
-    pub name: Name<'src>,
-    pub payload: Option<Spanned<'src, Type>>,
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: Name,
+    pub payload: Option<Spanned<Type>>,
 }
 
-usize_newtype!(TypeId);
-usize_newtype!(GenericId);
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub TypeId with Display
+}
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub GenericId with Display
+}
 
 impl TypeId {
     pub const UNKNOWN: Self = Self(usize::MAX);
@@ -253,262 +289,248 @@ impl Type {
     }
 }
 
-pub struct VarDecl<'a> {
+pub struct VarDecl {
     pub var_id: VarId,
-    pub name: Name<'a>,
-    pub value: SpannedExpr<'a>,
+    pub name: Name,
+    pub value: SpannedExpr,
 }
 
-pub enum Expr<'a> {
-    Binary(Binary<'a>),
-    Unary(Unary<'a>),
-    Call(Call<'a>),
-    EmptyList(EmptyList<'a>),
-    List(List<'a>),
-    EmptyMap(EmptyMap<'a>),
-    Map(Map<'a>),
-    StructLiteral(StructLiteral<'a>),
-    VariantLiteral(VariantLiteral<'a>),
-    Index(Index<'a>),
-    Member(Member<'a>),
-    Range(Range<'a>),
+pub enum Expr {
+    Binary(Binary),
+    Unary(Unary),
+    Call(Call),
+    EmptyList(EmptyList),
+    List(List),
+    EmptyMap(EmptyMap),
+    Map(Map),
+    StructLiteral(StructLiteral),
+    VariantLiteral(VariantLiteral),
+    Index(Index),
+    Member(Member),
+    Range(Range),
     Var(VarId),
     /// Only for Typed-HIR
     VarRef(VarId),
     Int(Int),
     Bool(bool),
     Char(char),
-    String(InneStr<'a>),
-    FormatString(FormatString<'a>),
+    String(StringSegment),
+    FormatString(FormatString),
     /// Only for Typed-HIR
     Deref(Box<Self>),
     /// Only for Typed-HIR
     Copy(Box<Self>),
 }
 
-impl Expr<'_> {
+impl Expr {
     pub(crate) fn wrap_in_place(&mut self, wrap: impl FnOnce(Box<Self>) -> Self) {
         const TEMP: Expr = Expr::Bool(false);
         *self = wrap(Box::new(std::mem::replace(self, TEMP)));
     }
 }
 
-pub type SpannedExpr<'a> = Spanned<'a, Expr<'a>>;
+pub type SpannedExpr = Spanned<Expr>;
 
-pub struct Binary<'a> {
-    pub op: Spanned<'a, BinaryOp>,
-    pub left: Box<SpannedExpr<'a>>,
-    pub right: Box<SpannedExpr<'a>>,
+pub struct Binary {
+    pub op: Spanned<BinaryOp>,
+    pub left: Box<SpannedExpr>,
+    pub right: Box<SpannedExpr>,
 }
 
-pub struct Unary<'a> {
-    pub op: Spanned<'a, UnaryOp>,
-    pub expr: Box<SpannedExpr<'a>>,
+pub struct Unary {
+    pub op: Spanned<UnaryOp>,
+    pub expr: Box<SpannedExpr>,
 }
 
-pub struct Call<'a> {
-    pub name: Name<'a>,
+pub struct Call {
+    pub name: Name,
     pub func_id: FuncId,
-    pub args: Vec<SpannedExpr<'a>>,
+    pub args: Vec<SpannedExpr>,
 }
 
-pub struct EmptyList<'a> {
-    pub element_type: Spanned<'a, Type>,
+pub struct EmptyList {
+    pub element_type: Spanned<Type>,
 }
 
-pub struct List<'a> {
-    pub elements: Vec<SpannedExpr<'a>>,
+pub struct List {
+    pub elements: Vec<SpannedExpr>,
 }
 
-pub struct EmptyMap<'a> {
-    pub key_type: Spanned<'a, Type>,
-    pub value_type: Spanned<'a, Type>,
+pub struct EmptyMap {
+    pub key_type: Spanned<Type>,
+    pub value_type: Spanned<Type>,
 }
 
-pub struct Map<'a> {
-    pub pairs: Vec<Pair<'a>>,
+pub struct Map {
+    pub pairs: Vec<Pair>,
 }
 
-pub struct StructLiteral<'a> {
+pub struct StructLiteral {
     pub type_id: TypeId,
-    pub name: Name<'a>,
+    pub name: Name,
     /// Fields are in the same order as in the struct definition.
-    pub fields: Vec<FieldLiteral<'a>>,
+    pub fields: Vec<FieldLiteral>,
 }
 
-pub struct FieldLiteral<'a> {
-    pub name: Name<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct FieldLiteral {
+    pub name: Name,
+    pub value: SpannedExpr,
 }
 
-pub struct VariantLiteral<'a> {
+pub struct VariantLiteral {
     pub type_id: TypeId,
     pub variant_index: usize,
-    pub enum_name: Name<'a>,
-    pub name: Name<'a>,
-    pub payload: Option<Box<SpannedExpr<'a>>>,
+    pub enum_name: Name,
+    pub name: Name,
+    pub payload: Option<Box<SpannedExpr>>,
 }
 
-pub struct Pair<'a> {
-    pub key: SpannedExpr<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct Pair {
+    pub key: SpannedExpr,
+    pub value: SpannedExpr,
 }
 
-pub struct Index<'a> {
-    pub expr: Box<SpannedExpr<'a>>,
-    pub index: Box<SpannedExpr<'a>>,
+pub struct Index {
+    pub expr: Box<SpannedExpr>,
+    pub index: Box<SpannedExpr>,
 }
 
-pub struct Member<'a> {
+pub struct Member {
     /// Set in Typed-HIR stage.
     pub type_id: TypeId,
     /// Set in Typed-HIR stage.
     pub field_index: usize,
 
-    pub expr: Box<SpannedExpr<'a>>,
-    pub member: Name<'a>,
+    pub expr: Box<SpannedExpr>,
+    pub member: Name,
 }
 
-pub struct Range<'a> {
-    pub start: Box<SpannedExpr<'a>>,
-    pub end: Box<SpannedExpr<'a>>,
+pub struct Range {
+    pub start: Box<SpannedExpr>,
+    pub end: Box<SpannedExpr>,
 }
 
-pub struct FormatString<'a> {
-    pub segments: Vec<(SpannedInneStr<'a>, SpannedExpr<'a>)>,
-    pub end_text: SpannedInneStr<'a>,
+pub struct FormatString {
+    pub segments: Vec<(Spanned<StringSegment>, SpannedExpr)>,
+    pub end_text: Spanned<StringSegment>,
 }
 
-pub struct Assign<'a> {
-    pub op: Spanned<'a, AssignOp>,
-    pub target: SpannedExpr<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct Assign {
+    pub op: Spanned<AssignOp>,
+    pub target: SpannedExpr,
+    pub value: SpannedExpr,
 }
 
-pub struct If<'a> {
+pub struct If {
     /// Conditions and associated blocks to be evaluated in order.
     /// Originally an if-else chain.
-    pub choices: Vec<Choice<'a>>,
-    pub r#else: Option<Block<'a>>,
+    pub choices: Vec<Choice>,
+    pub r#else: Option<Block>,
 }
 
-pub struct Choice<'a> {
-    pub cond: SpannedExpr<'a>,
-    pub then: Block<'a>,
+pub struct Choice {
+    pub cond: SpannedExpr,
+    pub then: Block,
 }
 
-pub struct Match<'a> {
-    pub expr: SpannedExpr<'a>,
-    pub arms: Vec<MatchArm<'a>>,
+pub struct Match {
+    pub expr: SpannedExpr,
+    pub arms: Vec<MatchArm>,
 }
 
-pub struct MatchArm<'a> {
-    pub pattern: Pattern<'a>,
-    pub body: Block<'a>,
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
 }
 
-pub enum Pattern<'a> {
+pub enum Pattern {
     Variant {
         variant_index: usize,
-        name: Name<'a>,
-        payload: Option<(VarId, Name<'a>)>,
+        name: Name,
+        payload: Option<(VarId, Name)>,
     },
 }
 
-pub struct For<'a> {
+pub struct For {
     /// ID of the for-loop iteration variable.
     pub var_id: VarId,
-    pub var: Name<'a>,
-    pub iter: SpannedExpr<'a>,
-    pub body: Block<'a>,
+    pub var: Name,
+    pub iter: SpannedExpr,
+    pub body: Block,
 }
 
-pub struct While<'a> {
-    pub cond: SpannedExpr<'a>,
-    pub body: Block<'a>,
+pub struct While {
+    pub cond: SpannedExpr,
+    pub body: Block,
 }
 
-pub struct Loop<'a> {
-    pub body: Block<'a>,
+pub struct Loop {
+    pub body: Block,
 }
 
-// TODO: return (Option<Hir<'a>>, Vec<Error>) instead because the HIR may be recoverable on error
+// TODO: return (Option<Hir>, Vec<Error>) instead because the HIR may be recoverable on error
 /// Assumes that `modules` contains only paths with the `.inne` extension,
 /// that `modules` does not contain a module with the same path as the root,
 /// and that no two modules have the same path.
 ///
 /// Paths should be valid UTF-8.
-pub fn hir_from_ast_modules<'ast, 'src: 'ast>(
-    modules: impl IntoIterator<Item = (&'src ModuleId, &'src str, &'ast Ast<'src>)>,
-) -> Result<Hir<'src>, Vec<Error<'src>>> {
-    Constructor::map_ast_project(modules)
+pub fn construct_hir<'ast>(
+    ctx: &Context,
+    modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
+    dependencies: &[Package],
+) -> Result<Hir, Vec<Error>> {
+    ctx.with(|| Constructor::map_ast_project(modules, dependencies))
 }
 
-/// Using a separate type instead of having the fields and methods directly on [Constructor]
-/// to prevent lifetime issues.
-struct VarList<'a>(Vec<Name<'a>>);
+type FuncMap = HashMap<SymbolId, (FuncId, Name)>;
+type TypeMap<'ast> = HashMap<SymbolId, (TypeId, Span, AstTypeDef<'ast>)>;
 
-impl<'a> VarList<'a> {
-    pub fn add(&mut self, name: Name<'a>) -> VarId {
-        let id = VarId(self.0.len());
-        self.0.push(name);
-        id
-    }
-
-    fn get(&self, id: VarId) -> &Name<'a> {
-        debug_assert_ne!(id, VarId::UNKNOWN);
-        &self.0[id.get()]
-    }
-}
-
-struct Library<'src> {
-    name: String,
-    func_map: HashMap<String, (FuncId, Func<'src>)>,
-    type_map: HashMap<String, (TypeId, TypeDef<'src>)>,
-}
-
-struct Module<'ast, 'src> {
-    id: &'src ModuleId,
-    source: &'src str,
-    ast: &'ast Ast<'src>,
+struct Module<'ast> {
+    path: String,
+    source: SourceId,
+    ast: &'ast Ast,
     is_root: bool,
-    func_map: HashMap<&'src str, (FuncId, &'ast ast::Func<'src>)>,
-    type_map: HashMap<&'src str, (TypeId, Span<'src>, AstTypeDef<'ast, 'src>)>,
+    func_map: FuncMap,
+    type_map: TypeMap<'ast>,
 }
 
-impl<'ast, 'src> Module<'ast, 'src> {
-    pub fn new(id: &'src ModuleId, source: &'src str, ast: &'ast Ast<'src>, is_root: bool) -> Self {
+impl<'ast> Module<'ast> {
+    pub fn new(source_id: SourceId, ast: &'ast Ast) -> Self {
+        // TODO: add source_id.module_path()
+        let path = source_id.with(|source| crate::strip_extension(&source.path).to_string());
         Self {
-            id,
-            source,
+            is_root: is_root_module_path(&path),
+            path,
+            source: source_id,
             ast,
-            is_root,
             func_map: HashMap::new(),
             type_map: HashMap::new(),
         }
     }
 }
 
-struct Constructor<'ast, 'src> {
+struct Constructor<'ast> {
     // -- Outputs --
-    vars: VarList<'src>,
-    funcs: Vec<Func<'src>>,
-    types: Vec<TypeDef<'src>>,
-    errors: Errors<'src>,
+    vars: Vec<Name>,
+    funcs: Vec<Func>,
+    types: Vec<TypeDef>,
+    errors: Errors,
 
     // -- Temporaries --
-    modules: Vec<Module<'ast, 'src>>,
-    /// The function map for the current module.
-    func_map: HashMap<&'src str, (FuncId, &'ast ast::Func<'src>)>,
-    /// The type map for the current module.    
-    type_map: HashMap<&'src str, (TypeId, Span<'src>, AstTypeDef<'ast, 'src>)>,
+    modules: Vec<Module<'ast>>,
+    /// The ID of the current module/source.
+    source_id: SourceId,
+    /// The function map of the current module.
+    func_map: FuncMap,
+    /// The type map of the current module.
+    type_map: TypeMap<'ast>,
 
-    generics: &'ast [Name<'src>],
+    generics: &'ast [Name],
     used_generics: Vec<bool>,
-    scopes: Vec<HashMap<&'src str, VarId>>,
+    scopes: Vec<HashMap<SymbolId, VarId>>,
 }
 
-impl<'ast, 'src> Constructor<'ast, 'src> {
+impl<'ast> Constructor<'ast> {
     /// Assumes that `modules` contains only files with the `.inne` extension,
     /// that `modules` contains exactly one module with the path `main` (the root),
     /// and that no two modules have the same path.
@@ -516,17 +538,17 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     /// Paths should be valid UTF-8.
     #[must_use]
     pub fn map_ast_project(
-        modules: impl IntoIterator<Item = (&'src ModuleId, &'src str, &'ast Ast<'src>)>,
-    ) -> Result<Hir<'src>, Vec<Error<'src>>> {
-        let root_module_id = ModuleId::root();
+        modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
+        dependencies: &[Package],
+    ) -> Result<Hir, Vec<Error>> {
         let modules = modules
             .into_iter()
-            .map(|(id, source, ast)| Module::new(id, source, ast, *id == root_module_id))
+            .map(|(source, ast)| Module::new(source, ast))
             .collect::<Vec<_>>();
         debug_assert!(
             modules
                 .iter()
-                .map(|module| module.id)
+                .map(|module| &module.path)
                 .collect::<HashSet<_>>()
                 .len()
                 == modules.len(),
@@ -535,13 +557,17 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
         debug_assert!(
             modules.iter().filter(|module| module.is_root).count() == 1,
             "Exactly one root module must exist. Modules: {:#?}",
-            modules.iter().map(|module| module.id).collect::<Vec<_>>()
+            modules
+                .iter()
+                .map(|module| &module.path)
+                .collect::<Vec<_>>()
         );
         let mut _self = Self {
-            vars: VarList(Vec::new()),
+            vars: Vec::new(),
             funcs: Vec::new(),
             types: Vec::new(),
             errors: Errors::new(),
+            source_id: SourceId(usize::MAX),
             func_map: HashMap::new(),
             type_map: HashMap::new(),
             modules,
@@ -549,6 +575,84 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
             used_generics: Vec::new(),
             scopes: Vec::new(),
         };
+        for package in dependencies {
+            let func_id_offset = _self.funcs.len();
+            let type_id_offset = _self.types.len();
+
+            fn map_type(r#type: &mut Type, offset: usize) {
+                match r#type {
+                    Type::Ref(r#type) => map_type(r#type, offset),
+                    Type::List(element) => map_type(element, offset),
+                    Type::Map { key, value } => {
+                        map_type(key, offset);
+                        map_type(value, offset);
+                    }
+                    Type::Named { id, generics } => {
+                        id.0 += offset;
+                        for generic in generics {
+                            map_type(generic, offset);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for package::Func {
+                id,
+                source_id,
+                name,
+                generics,
+                params,
+                return_type,
+                body,
+            } in &package.funcs
+            {
+                let mut params = params.to_vec();
+                let mut return_type = return_type.clone();
+                for param in &mut params {
+                    map_type(&mut param.r#type.0, type_id_offset);
+                }
+                if let Some(return_type) = return_type.as_mut() {
+                    map_type(&mut return_type.0, type_id_offset);
+                }
+                let mut body = body.clone();
+                for block in &mut body.blocks {
+                    for stmt in &mut block.stmts {
+                        match &mut stmt.op {
+                            mir::Op::Call { func_id, args: _ } => func_id.0 += func_id_offset,
+                            _ => {}
+                        }
+                    }
+                }
+                _self.funcs.push(Func {
+                    id: *id,
+                    source_id: *source_id,
+                    name: *name,
+                    generics: generics.clone(),
+                    params: params.clone(),
+                    return_type,
+                    body: FuncBody::Compiled(body),
+                });
+            }
+            for type_def in &package.types {
+                let mut type_def = (*type_def).clone();
+                match &mut type_def {
+                    TypeDef::Struct(r#struct) => {
+                        for field in &mut r#struct.fields {
+                            map_type(&mut field.r#type.0, type_id_offset);
+                        }
+                    }
+                    TypeDef::Enum(r#enum) => {
+                        for variant in &mut r#enum.variants {
+                            if let Some(payload) = variant.payload.as_mut() {
+                                map_type(&mut payload.0, type_id_offset);
+                            }
+                        }
+                    }
+                }
+                _self.types.push(type_def);
+            }
+        }
         for i in 0.._self.modules.len() {
             _self.add_module_defs(i);
         }
@@ -563,7 +667,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
             return Err(_self.errors.into_inner());
         }
         Ok(Hir {
-            vars: _self.vars.0,
+            vars: _self.vars,
             funcs: _self.funcs,
             types: _self.types,
             stmts: root_stmts,
@@ -577,7 +681,6 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
         debug_assert!(self.type_map.is_empty());
         debug_assert!(self.scopes.is_empty());
         let Module {
-            id: module_id,
             ast,
             source,
             is_root,
@@ -588,7 +691,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
             match stmt {
                 ast::Stmt::Func(func) => {
                     let name = func.name;
-                    if let Some(&(_, prev_func_ast)) = self.func_map.get(name.0) {
+                    if let Some(&(_, prev_func_name)) = self.func_map.get(&name.0) {
                         self.errors.add_with_context(
                             format!(
                                 "Function '{}' was already defined. Functions must have unique names.",
@@ -596,11 +699,11 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                             ),
                             name.1,
                             "Previously defined here:",
-                            prev_func_ast.name.1,
+                            prev_func_name.1,
                         );
                     } else {
                         let id = FuncId(self.funcs.len());
-                        self.func_map.insert(name.0, (id, func));
+                        self.func_map.insert(name.0, (id, func.name));
                     }
                 }
                 ast::Stmt::Struct(r#struct) => {
@@ -613,7 +716,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     // TODO: better error message and span
                     self.errors.add(
                         format!("In files other than the project root ('main.inne'), only function, struct, and enum declarations are allowed."),
-                        Span::new(0, 0, module_id.as_path_str(), source),
+                        Span::new(0, 0, source),
                     );
                 }
                 _ => {}
@@ -626,16 +729,17 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_module_stmts(&mut self, index: usize) -> Vec<Stmt<'src>> {
+    fn map_module_stmts(&mut self, index: usize) -> Vec<Stmt> {
         debug_assert!(self.func_map.is_empty());
         debug_assert!(self.type_map.is_empty());
         debug_assert!(self.scopes.is_empty());
-        let Module { ast, .. } = self.modules[index];
         std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
         std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+
+        let Module { ast, .. } = self.modules[index];
         // NOTE: once nested folders are supported, then there will be two paths
         //       for submodules of the current module: 'parent/' and 'parent/module/'
-        let current_path = self.modules[index].id.parent().to_owned();
+        let current_path = crate::module_path_parent(&self.modules[index].path).unwrap_or("");
 
         // Process imports.
         for stmt in &ast.stmts {
@@ -650,38 +754,33 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                 );
                 continue;
             }
-            let mut search_path = current_path.clone();
-            for (segment, _) in &path.0[0..path.0.len() - 1] {
-                search_path.push(ModulePath::new(Path::new(segment)));
-            }
-            let item_name = path.0.last().unwrap();
-            match self.find_module(&search_path) {
+            let (item_name, module_path_segments) = path.0.split_last().unwrap();
+            match self.find_module(current_path, module_path_segments) {
                 Ok(module) => {
                     // TODO: support global variable imports
 
-                    if let Some(func) = module.func_map.get(item_name.0) {
+                    if let Some(func) = module.func_map.get(&item_name.0) {
                         self.func_map.insert(item_name.0, *func);
                         continue;
                     }
-                    if let Some(r#type) = module.type_map.get(item_name.0) {
+                    if let Some(r#type) = module.type_map.get(&item_name.0) {
                         self.type_map.insert(item_name.0, *r#type);
                         continue;
                     }
                     self.errors.add(
                         format!(
                             "No function or type with the name '{}' found in '{}'",
-                            item_name.0, module.id
+                            item_name.0, module.path
                         ),
                         item_name.1,
                     );
                     // TODO: register the item in an 'unknown_set' and use that to suppress errors related to unknown definitions
                     continue;
                 }
-                Err(invalid_module_id) => {
-                    // TODO: tighter span (only around the failing module segment)
+                Err(invalid_module_name) => {
                     self.errors.add(
-                        format!("Could not find a module named '{}'.", invalid_module_id),
-                        path.1,
+                        format!("Could not find a module named '{}'.", invalid_module_name.0),
+                        invalid_module_name.1,
                     );
                     continue;
                 }
@@ -695,10 +794,10 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
         stmts
     }
 
-    fn add_type_to_map(&mut self, name: Name<'src>, ast_type_def: AstTypeDef<'ast, 'src>) {
+    fn add_type_to_map(&mut self, name: Name, ast_type_def: AstTypeDef<'ast>) {
         // TODO: error if user defines type with same name as builtin
         //       (unlikely because user-defined types should be PascalCase by convention)
-        if let Some(&(_, prev_type_span, _)) = self.type_map.get(name.0) {
+        if let Some(&(_, prev_type_span, _)) = self.type_map.get(&name.0) {
             self.errors.add_with_context(
                 format!(
                     "Type '{}' was already defined. Types must have unique names.",
@@ -721,11 +820,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
         value
     }
 
-    fn with_generics<T>(
-        &mut self,
-        generics: &'ast [Name<'src>],
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+    fn with_generics<T>(&mut self, generics: &'ast [Name], f: impl FnOnce(&mut Self) -> T) -> T {
         debug_assert!(self.generics.is_empty());
         self.generics = generics;
         self.used_generics = vec![false; generics.len()];
@@ -742,12 +837,12 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_scope(&mut self, stmts: &'ast [ast::Stmt<'src>]) -> Vec<Stmt<'src>> {
+    fn map_scope(&mut self, stmts: &'ast [ast::Stmt]) -> Vec<Stmt> {
         self.in_scope(|_self| _self.map_stmts(stmts))
     }
 
     #[must_use]
-    fn map_stmts(&mut self, stmts: &'ast [ast::Stmt<'src>]) -> Vec<Stmt<'src>> {
+    fn map_stmts(&mut self, stmts: &'ast [ast::Stmt]) -> Vec<Stmt> {
         let mut out_stmts = Vec::with_capacity(stmts.len());
         for stmt in stmts {
             match stmt {
@@ -777,7 +872,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     // Functions cannot access variables in the global scope.
                     let global_scopes = std::mem::take(&mut self.scopes);
                     // Get ID of function using previously registered mapping.
-                    let (id, _) = *self.func_map.get(name.0).unwrap();
+                    let (id, _) = *self.func_map.get(&name.0).unwrap();
                     self.in_scope(|_self| {
                         _self.with_generics(generics, |_self| {
                             let params =
@@ -788,10 +883,11 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                             _self.funcs.push(Func {
                                 id,
                                 name: *name,
+                                source_id: _self.source_id,
                                 generics: generics.clone(),
                                 params,
                                 return_type,
-                                body,
+                                body: FuncBody::Normal(body),
                             });
                         });
                     });
@@ -816,7 +912,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                             }
                         }
                     }
-                    let (type_id, _, _) = *self.type_map.get(name.0).unwrap();
+                    let (type_id, _, _) = *self.type_map.get(&name.0).unwrap();
                     let fields = self.with_generics(generics, |_self| {
                         fields
                             .iter()
@@ -829,6 +925,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     debug_assert_eq!(self.types.len(), type_id.get());
                     self.types.push(TypeDef::Struct(Struct {
                         type_id,
+                        source_id: self.source_id,
                         name: *name,
                         generics: generics.clone(),
                         fields,
@@ -853,7 +950,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                             }
                         }
                     }
-                    let (type_id, _, _) = *self.type_map.get(name.0).unwrap();
+                    let (type_id, _, _) = *self.type_map.get(&name.0).unwrap();
                     let variants = self.with_generics(generics, |_self| {
                         variants
                             .iter()
@@ -869,6 +966,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     debug_assert_eq!(self.types.len(), type_id.get());
                     self.types.push(TypeDef::Enum(Enum {
                         type_id,
+                        source_id: self.source_id,
                         name: *name,
                         generics: generics.clone(),
                         variants,
@@ -886,7 +984,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     let value = self.map_expr(value);
                     // The declaration should be added *after* the value is analyzed,
                     // to prevent cyclic variable definitions.
-                    let var_id = self.vars.add(*name);
+                    let var_id = self.add_var(*name);
                     self.scopes.last_mut().unwrap().insert(name.0, var_id);
                     out_stmts.push(Stmt::VarDecl(VarDecl {
                         var_id,
@@ -936,7 +1034,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     out_stmts.push(Stmt::Match(Match { expr, arms }));
                 }
                 ast::Stmt::For(ast::For { var, iter, body }) => {
-                    let var_id = self.vars.add(*var);
+                    let var_id = self.add_var(*var);
                     let iter = self.map_expr(iter);
                     self.in_scope(|_self| {
                         _self.scopes.last_mut().unwrap().insert(var.0, var_id);
@@ -970,8 +1068,8 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_param(&mut self, param: &'ast ast::Param<'src>) -> Param<'src> {
-        let var_id = self.vars.add(param.name);
+    fn map_param(&mut self, param: &'ast ast::Param) -> Param {
+        let var_id = self.add_var(param.name);
         if let Some(prev_param_var_id) =
             self.scopes.last_mut().unwrap().insert(param.name.0, var_id)
         {
@@ -982,7 +1080,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                 ),
                 param.name.1,
                 format!("Previously defined here:"),
-                self.vars.get(prev_param_var_id).1,
+                self.vars[prev_param_var_id.get()].1,
             );
         }
         let (r#type, type_span) = self.map_type(&param.r#type);
@@ -997,14 +1095,14 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_pattern(&mut self, pattern: &'ast ast::Pattern<'src>) -> Pattern<'src> {
+    fn map_pattern(&mut self, pattern: &'ast ast::Pattern) -> Pattern {
         match pattern {
             ast::Pattern::Variant { name, payload } => Pattern::Variant {
                 // variant_index is determined during type checking.
                 variant_index: usize::MAX,
                 name: *name,
                 payload: payload.map(|name| {
-                    let var_id = self.vars.add(name);
+                    let var_id = self.add_var(name);
                     self.scopes.last_mut().unwrap().insert(name.0, var_id);
                     (var_id, name)
                 }),
@@ -1013,7 +1111,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_expr(&mut self, (expr, span): &'ast ast::SpannedExpr<'src>) -> SpannedExpr<'src> {
+    fn map_expr(&mut self, (expr, span): &'ast ast::SpannedExpr) -> SpannedExpr {
         (
             match expr {
                 ast::Expr::Binary(ast::Binary { op, left, right }) => Expr::Binary(Binary {
@@ -1026,13 +1124,13 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     expr: Box::new(self.map_expr(expr)),
                 }),
                 ast::Expr::Call(ast::Call { name, args }) => {
-                    let func_id = match self.func_map.get(name.0) {
+                    let func_id = match self.func_map.get(&name.0) {
                         Some(&(func_id, _)) => func_id,
-                        None if name.0 == "print" => FuncId::PRINT,
-                        None if name.0 == "len" => FuncId::LEN,
-                        None if name.0 == "contains" => FuncId::CONTAINS,
-                        None if name.0 == "push" => FuncId::PUSH,
-                        None if name.0 == "remove_at" => FuncId::REMOVE_AT,
+                        None if name.0 == SymbolId::PRINT => FuncId::PRINT,
+                        None if name.0 == SymbolId::LEN => FuncId::LEN,
+                        None if name.0 == SymbolId::CONTAINS => FuncId::CONTAINS,
+                        None if name.0 == SymbolId::PUSH => FuncId::PUSH,
+                        None if name.0 == SymbolId::REMOVE_AT => FuncId::REMOVE_AT,
                         None => {
                             // TODO: add context if function is defined as variable
                             // TODO: add similarly named functions as context
@@ -1091,7 +1189,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                             }
                         }
                     }
-                    let type_id = match self.type_map.get(name.0) {
+                    let type_id = match self.type_map.get(&name.0) {
                         Some((type_id, type_span, AstTypeDef::Struct(type_ast))) => {
                             for type_field in &type_ast.fields {
                                 if !fields
@@ -1150,7 +1248,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                     name,
                     payload,
                 }) => {
-                    let (type_id, variant_index) = match self.type_map.get(enum_name.0) {
+                    let (type_id, variant_index) = match self.type_map.get(&enum_name.0) {
                         Some((type_id, type_span, AstTypeDef::Enum(type_ast))) => {
                             let variant_index = match type_ast
                                 .variants
@@ -1228,7 +1326,9 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                         }
                     }
                 }
-                ast::Expr::Int(int_str) => Expr::Int(self.parse_int((*int_str, *span))),
+                ast::Expr::Int(symbol) => {
+                    Expr::Int(symbol.with(|int_str| self.parse_int((int_str, *span))))
+                }
                 ast::Expr::Bool(bool) => Expr::Bool(*bool),
                 ast::Expr::Char(char) => Expr::Char(*char),
                 ast::Expr::String(string) => Expr::String(*string),
@@ -1251,17 +1351,22 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn map_type(&mut self, (r#type, span): &'ast ast::SpannedType<'src>) -> Spanned<'src, Type> {
+    fn map_type(&mut self, (r#type, span): &'ast ast::SpannedType) -> Spanned<Type> {
         let ast::Type { name, generics } = r#type;
-        if matches!(name.0, "int" | "char" | "string" | "bool") && !generics.is_empty() {
+        if (name.0 == SymbolId::INT
+            || name.0 == SymbolId::BOOL
+            || name.0 == SymbolId::CHAR
+            || name.0 == SymbolId::STRING)
+            && !generics.is_empty()
+        {
             self.errors
                 .add(format!("'{}' takes no generic arguments", name.0), *span);
         }
-        if name.0 == "list" && generics.len() != 1 {
+        if name.0 == SymbolId::LIST && generics.len() != 1 {
             self.errors
                 .add(format!("'list<Element>' takes one generic argument"), *span);
         }
-        if name.0 == "map" && generics.len() != 2 {
+        if name.0 == SymbolId::MAP && generics.len() != 2 {
             self.errors.add(
                 format!("'map<Key, Value>' takes two generic arguments"),
                 *span,
@@ -1273,11 +1378,11 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
             .collect::<Vec<_>>();
         let num_generics = generics.len();
         let r#type = match name.0 {
-            "int" => Type::Int,
-            "bool" => Type::Bool,
-            "char" => Type::Char,
-            "string" => Type::string(),
-            "list" => {
+            s if s == SymbolId::INT => Type::Int,
+            s if s == SymbolId::BOOL => Type::Bool,
+            s if s == SymbolId::CHAR => Type::Char,
+            s if s == SymbolId::STRING => Type::string(),
+            s if s == SymbolId::LIST => {
                 let element = generics.into_iter().next().unwrap_or(Type::UNKNOWN);
                 if num_generics != 1 {
                     self.errors.add(
@@ -1290,7 +1395,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                 }
                 Type::List(Box::new(element))
             }
-            "map" => {
+            s if s == SymbolId::MAP => {
                 let mut iter = generics.into_iter();
                 let key = iter.next().unwrap_or(Type::UNKNOWN);
                 let value = iter.next().unwrap_or(Type::UNKNOWN);
@@ -1319,7 +1424,7 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
                 Type::Generic(GenericId(generic_index))
             }
             _ => {
-                let id = match self.type_map.get(name.0) {
+                let id = match self.type_map.get(&name.0) {
                     Some((type_id, _, _)) => *type_id,
                     None => {
                         // TODO: add similarly named types/functions/generics as contexts
@@ -1336,7 +1441,14 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
     }
 
     #[must_use]
-    fn parse_int(&mut self, (input, span): Spanned<'src, &'src str>) -> Int {
+    fn add_var(&mut self, name: Name) -> VarId {
+        let id = VarId(self.vars.len());
+        self.vars.push(name);
+        id
+    }
+
+    #[must_use]
+    fn parse_int(&mut self, (input, span): Spanned<&str>) -> Int {
         let err = match input.parse() {
             Ok(int) => return int,
             Err(err) => err,
@@ -1360,26 +1472,37 @@ impl<'ast, 'src> Constructor<'ast, 'src> {
         0 // Default value
     }
 
+    /// Returns the first non-matched symbol in `suffix_segments` on error.
     #[must_use]
-    fn find_module<'m, 'p>(
-        &'m self,
-        path: &'p ModulePath,
-    ) -> Result<&'m Module<'ast, 'src>, &'p ModulePath> {
-        debug_assert!(path.iter().next().is_some(), "Path should not be empty");
-        match self.modules.iter().find(|module| module.id.deref() == path) {
-            Some(module) => Ok(module),
-            None => {
-                let Some(parent) = path.parent() else {
-                    return Err(path);
-                };
-                if parent == ModulePath::new(Path::new("")) {
-                    return Err(path);
+    fn find_module(
+        &self,
+        current_path: &str,
+        suffix_segments: &[Spanned<SymbolId>],
+    ) -> Result<&Module<'ast>, Spanned<SymbolId>> {
+        debug_assert!(!suffix_segments.is_empty(), "Path should not be empty");
+
+        SymbolId::with_iter(
+            suffix_segments.iter().map(|(symbol_id, _)| *symbol_id),
+            |symbol_strs| {
+                let segments = crate::module_path_segments(current_path).chain(symbol_strs);
+                let (module, num_eq) = self
+                    .modules
+                    .iter()
+                    .map(|module| {
+                        let num_eq = crate::module_path_segments(&module.path)
+                            .zip(segments.clone())
+                            .take_while(|(l, r)| l == r)
+                            .count();
+                        (module, num_eq)
+                    })
+                    .max_by_key(|(_, num_eq)| *num_eq)
+                    .unwrap();
+                let num_suffix_eq = num_eq - crate::module_path_segments(current_path).count();
+                if num_suffix_eq < suffix_segments.len() {
+                    return Err(suffix_segments[num_suffix_eq]);
                 }
-                match self.find_module(parent) {
-                    Ok(_) => Err(path),
-                    Err(parent_path) => Err(parent_path),
-                }
-            }
-        }
+                Ok(module)
+            },
+        )
     }
 }

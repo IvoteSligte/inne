@@ -1,7 +1,7 @@
 use std::fmt::{Result, Write};
 
 use indentify::*;
-use inne::{Spanned, Token, ast::*, lex, parse, parser::SpannedToken};
+use inne::{Context, Source, Spanned, SymbolId, Token, ast::*, lex, parse, parser::SpannedToken};
 
 // TODO: round-trip tests
 // TODO: keep comments written on the same line as a statement on the same line after formatting
@@ -21,7 +21,7 @@ macro_rules! write_generics {
 }
 
 struct Writer<'src> {
-    tokens: &'src [SpannedToken<'src>],
+    tokens: &'src [SpannedToken],
     output: IndentWriter<'static, String>,
 }
 
@@ -33,7 +33,7 @@ impl Writer<'_> {
         Ok(self.output.child)
     }
 
-    fn handle_source_token(&mut self, token: Spanned<Token<'_>>) -> Result {
+    fn handle_source_token(&mut self, token: Spanned<Token>) -> Result {
         if let (Token::Comment(comment), _) = token {
             if self.output.child.ends_with(|c: char| !c.is_whitespace()) {
                 self.output.write_str(" ")?;
@@ -43,7 +43,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn skip_to(&mut self, token: Token<'_>) -> Result {
+    fn skip_to(&mut self, token: Token) -> Result {
         // Some tokens are not guaranteed to appear in the input, so we ignore them.
         if matches!(
             token,
@@ -67,11 +67,11 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn write(&mut self, token: Token<'_>) -> Result {
+    fn write(&mut self, token: Token) -> Result {
         write!(&mut self.output, "{token}")
     }
 
-    pub fn put(&mut self, token: Token<'_>) -> Result {
+    pub fn put(&mut self, token: Token) -> Result {
         self.skip_to(token)?;
         self.write(token)
     }
@@ -105,11 +105,11 @@ impl Writer<'_> {
         self.output.write_str(" ")
     }
 
-    pub fn put_name(&mut self, (name, _): Spanned<&str>) -> Result {
+    pub fn put_name(&mut self, (name, _): Spanned<SymbolId>) -> Result {
         self.put(Token::Ident(name))
     }
 
-    pub fn put_keyword(&mut self, keyword: Token<'_>) -> Result {
+    pub fn put_keyword(&mut self, keyword: Token) -> Result {
         self.put(keyword)?;
         self.put_space()
     }
@@ -125,13 +125,13 @@ impl<T: Format> Format for &T {
     }
 }
 
-impl<T: Format> Format for Spanned<'_, T> {
+impl<T: Format> Format for Spanned<T> {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.0.fmt(f)
     }
 }
 
-impl Format for Name<'_> {
+impl Format for Name {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_name(*self)
     }
@@ -146,7 +146,7 @@ macro_rules! delegate {
     }
 }
 
-impl Format for Ast<'_> {
+impl Format for Ast {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         for stmt in &self.stmts {
             stmt.fmt(f)?;
@@ -157,7 +157,7 @@ impl Format for Ast<'_> {
     }
 }
 
-impl Format for Stmt<'_> {
+impl Format for Stmt {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         use Stmt::*;
         delegate!(self, f,
@@ -207,7 +207,7 @@ impl Format for Stmt<'_> {
     }
 }
 
-impl Format for Block<'_> {
+impl Format for Block {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         if self.is_empty() {
             f.put(Token::LBrace)?;
@@ -222,7 +222,7 @@ impl Format for Block<'_> {
     }
 }
 
-impl Format for Type<'_> {
+impl Format for Type {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         write_generics!(f, self.generics);
@@ -230,7 +230,7 @@ impl Format for Type<'_> {
     }
 }
 
-impl Format for Func<'_> {
+impl Format for Func {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Func)?;
         self.name.fmt(f)?;
@@ -249,7 +249,7 @@ impl Format for Func<'_> {
     }
 }
 
-impl Format for Param<'_> {
+impl Format for Param {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         f.put(Token::Colon)?;
@@ -262,7 +262,7 @@ impl Format for Param<'_> {
     }
 }
 
-impl Format for Struct<'_> {
+impl Format for Struct {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Struct)?;
         self.name.fmt(f)?;
@@ -282,13 +282,13 @@ impl Format for Struct<'_> {
     }
 }
 
-impl Format for Field<'_> {
+impl Format for Field {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         write_key_value(f, self.name, &self.r#type)
     }
 }
 
-impl Format for Enum<'_> {
+impl Format for Enum {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Enum)?;
         self.name.fmt(f)?;
@@ -308,7 +308,7 @@ impl Format for Enum<'_> {
     }
 }
 
-impl Format for Variant<'_> {
+impl Format for Variant {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         if let Some(payload) = self.payload.as_ref() {
@@ -320,7 +320,7 @@ impl Format for Variant<'_> {
     }
 }
 
-impl Format for VarDecl<'_> {
+impl Format for VarDecl {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Var)?;
         self.name.fmt(f)?;
@@ -331,7 +331,7 @@ impl Format for VarDecl<'_> {
     }
 }
 
-impl Format for Expr<'_> {
+impl Format for Expr {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         use Expr::*;
         delegate!(
@@ -350,8 +350,8 @@ impl Format for Expr<'_> {
             Member,
             Range,
             FormatString;
-            Var(var) => f.put(Token::Ident(var)),
-            Int(int) => f.put(Token::Int(int)),
+            Var(var) => f.put(Token::Ident(*var)),
+            Int(int) => f.put(Token::Int(*int)),
             Bool(bool) => f.put(Token::Bool(*bool)),
             Char(char) => f.put(Token::Char(*char)),
             String(string) => f.put(Token::String(*string)),
@@ -373,7 +373,7 @@ pub fn precedence(op: BinaryOp) -> u8 {
     }
 }
 
-impl Format for Binary<'_> {
+impl Format for Binary {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         let op = self.op.0;
         // All operators are assumed to be left-associative.
@@ -416,7 +416,7 @@ impl Format for BinaryOp {
     }
 }
 
-impl Format for Unary<'_> {
+impl Format for Unary {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.op.0.fmt(f)?;
         let needs_parens = matches!(
@@ -440,7 +440,7 @@ impl Format for UnaryOp {
     }
 }
 
-impl Format for Call<'_> {
+impl Format for Call {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         f.put(Token::LParen)?;
@@ -449,7 +449,7 @@ impl Format for Call<'_> {
     }
 }
 
-impl Format for EmptyList<'_> {
+impl Format for EmptyList {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put(Token::LBracket)?;
         f.put(Token::LAngle)?;
@@ -459,7 +459,7 @@ impl Format for EmptyList<'_> {
     }
 }
 
-impl Format for List<'_> {
+impl Format for List {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put(Token::LBracket)?;
         write_comma_separated(f, &self.elements)?;
@@ -467,7 +467,7 @@ impl Format for List<'_> {
     }
 }
 
-impl Format for EmptyMap<'_> {
+impl Format for EmptyMap {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put(Token::LBrace)?;
         f.put(Token::LAngle)?;
@@ -480,7 +480,7 @@ impl Format for EmptyMap<'_> {
     }
 }
 
-impl Format for Map<'_> {
+impl Format for Map {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put(Token::LBrace)?;
         write_comma_separated(f, &self.pairs)?;
@@ -488,13 +488,13 @@ impl Format for Map<'_> {
     }
 }
 
-impl Format for Pair<'_> {
+impl Format for Pair {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         write_key_value(f, &self.key, &self.value)
     }
 }
 
-impl Format for StructLiteral<'_> {
+impl Format for StructLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         f.put(Token::Colon)?;
@@ -506,13 +506,13 @@ impl Format for StructLiteral<'_> {
     }
 }
 
-impl Format for FieldLiteral<'_> {
+impl Format for FieldLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         write_key_value(f, self.name, &self.value)
     }
 }
 
-impl Format for VariantLiteral<'_> {
+impl Format for VariantLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.enum_name.fmt(f)?;
         f.put(Token::Colon)?;
@@ -526,7 +526,7 @@ impl Format for VariantLiteral<'_> {
     }
 }
 
-impl Format for Index<'_> {
+impl Format for Index {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         let needs_parens = matches!(
             self.expr.0,
@@ -545,7 +545,7 @@ impl Format for Index<'_> {
     }
 }
 
-impl Format for Member<'_> {
+impl Format for Member {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         let needs_parens = matches!(
             self.expr.0,
@@ -563,7 +563,7 @@ impl Format for Member<'_> {
     }
 }
 
-impl Format for Range<'_> {
+impl Format for Range {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         let start_needs_parens = matches!(self.start.0, Expr::Range(_));
         let end_needs_parens = matches!(self.start.0, Expr::Range(_));
@@ -593,7 +593,7 @@ impl Format for Range<'_> {
     }
 }
 
-impl Format for FormatString<'_> {
+impl Format for FormatString {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         let ((start_text, expr), middle_segments) = self.segments.split_first().unwrap();
         f.put(Token::StringStart(start_text.0))?;
@@ -607,7 +607,7 @@ impl Format for FormatString<'_> {
     }
 }
 
-impl Format for Assign<'_> {
+impl Format for Assign {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.target.fmt(f)?;
         f.put_space()?;
@@ -623,7 +623,7 @@ impl Format for AssignOp {
     }
 }
 
-impl Format for If<'_> {
+impl Format for If {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::If)?;
         self.cond.fmt(f)?;
@@ -647,7 +647,7 @@ impl Format for If<'_> {
     }
 }
 
-impl Format for Match<'_> {
+impl Format for Match {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Match)?;
         self.expr.0.fmt(f)?;
@@ -662,7 +662,7 @@ impl Format for Match<'_> {
     }
 }
 
-impl Format for MatchArm<'_> {
+impl Format for MatchArm {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.pattern.fmt(f)?;
         f.put_space()?;
@@ -670,7 +670,7 @@ impl Format for MatchArm<'_> {
     }
 }
 
-impl Format for Pattern<'_> {
+impl Format for Pattern {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         match self {
             Pattern::Variant { name, payload } => {
@@ -686,7 +686,7 @@ impl Format for Pattern<'_> {
     }
 }
 
-impl Format for For<'_> {
+impl Format for For {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::For)?;
         self.var.fmt(f)?;
@@ -700,7 +700,7 @@ impl Format for For<'_> {
     }
 }
 
-impl Format for While<'_> {
+impl Format for While {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::While)?;
         self.cond.fmt(f)?;
@@ -710,7 +710,7 @@ impl Format for While<'_> {
     }
 }
 
-impl Format for Loop<'_> {
+impl Format for Loop {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Loop)?;
         self.body.fmt(f)?;
@@ -719,27 +719,33 @@ impl Format for Loop<'_> {
 }
 
 /// Returns `None` on parsing failure and `Some(Err(_))` on write failure.
-pub fn format(source: &str, mut dest: impl Write) -> Option<Result> {
-    let (maybe_tokens, errors) = lex(source, "file.inne");
+pub fn format(source: String, mut dest: impl Write) -> Option<Result> {
+    let mut ctx = Context::new();
+    let source_len = source.len();
+    let source_id = ctx.sources.add(Source {
+        path: "file.inne".to_string(),
+        text: source,
+    });
+    let (maybe_tokens, errors) = lex(&mut ctx, source_id);
     if !errors.is_empty() {
         return None;
     }
     let Some(tokens) = maybe_tokens else {
         return None;
     };
-    let (maybe_ast, errors) = parse(&tokens);
+    let (maybe_ast, errors) = parse(&ctx, tokens.iter().copied());
     if !errors.is_empty() {
         return None;
     }
     let Some(ast) = maybe_ast else {
         return None;
     };
-    let output = String::with_capacity(source.len());
+    let output = String::with_capacity(source_len);
     let mut writer = Writer {
         tokens: &tokens,
         output: IndentWriter::new("    ", output),
     };
-    if let Err(error) = ast.fmt(&mut writer) {
+    if let Err(error) = ctx.with(|| ast.fmt(&mut writer)) {
         return Some(Err(error));
     }
     Some(

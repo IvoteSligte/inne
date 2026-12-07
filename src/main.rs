@@ -31,38 +31,42 @@ fn main() {
 
     use inne::simple::*;
 
-    match (|| {
+    if let Some(()) = (|| {
+        let mut ctx = Context::new();
         let root_path = find_project_root()?;
-        let (_, files) = read_modules_in_project(&root_path)?;
+        let (_, modules, config) = read_project(&root_path)?;
+        let dependencies = config.as_ref().map(load_dependencies).unwrap_or(Vec::new());
         let mut asts = Vec::new();
-        for (id, source) in &files {
-            let tokens = lex_module(id, source)?;
+        for source in modules {
+            let path = source.path.clone();
+            let source_id = ctx.sources.add(source);
+            let tokens = construct_tokens(&mut ctx, source_id)?;
             if args.emit == Some(Ir::Tokens) {
-                eprintln!("Tokens for file '{}':", id);
-                for (token, span) in &tokens {
-                    println!("{:<30} at {span}", format!("{:?}", token));
-                }
+                ctx.with(|| {
+                    eprintln!("Tokens for file '{}':", path);
+                    for (token, span) in &tokens {
+                        println!("{:<30} at {span}", format!("{:?}", token));
+                    }
+                });
                 return Some(());
             }
-            let ast = parse_tokens(&tokens)?;
+            let ast = construct_ast(&ctx, tokens)?;
             if args.emit == Some(Ir::Ast) {
                 todo!();
             }
-            asts.push((id, source, ast));
+            asts.push((source_id, ast));
         }
-        let ast_modules = asts
-            .iter()
-            .map(|(id, source, ast)| (*id, source.as_str(), ast));
-        let hir = hir_from_asts(ast_modules)?;
+        let ast_modules = asts.iter().map(|(source, ast)| (*source, ast));
+        let hir = construct_hir(&ctx, ast_modules, &dependencies)?;
         if args.emit == Some(Ir::Hir) {
             println!("{}", hir);
             return Some(());
         }
-        let typed_hir = typed_hir_from_hir(hir)?;
+        let typed_hir = construct_typed_hir(&ctx, hir)?;
         if args.emit == Some(Ir::TypedHir) {
             todo!();
         }
-        let mir = mir_from_typed_hir(&typed_hir)?;
+        let mir = construct_mir(&ctx, &typed_hir)?;
         if args.emit == Some(Ir::Mir) {
             println!("{}", mir);
             return Some(());
@@ -70,7 +74,8 @@ fn main() {
         Interpreter::run(&mir);
         Some(())
     })() {
-        Some(()) => exit(0),
-        None => exit(1),
+        exit(0)
+    } else {
+        exit(1)
     }
 }

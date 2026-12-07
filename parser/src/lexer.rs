@@ -1,9 +1,40 @@
-use crate::{InneStr, Span, Spanned, Token};
+use crate::{Context, SourceId, Span, Spanned, StringSegment, Symbols, Token};
 
-pub type LexError<'a> = (&'static str, Span<'a>);
-pub type SpannedToken<'src> = Spanned<'src, Token<'src>>;
+pub type LexError = (&'static str, Span);
+pub type SpannedToken = Spanned<Token>;
 
 use Token::*;
+
+/// Note that this will still produce a list of tokens even when errors have been encountered.
+pub fn lex(context: &mut Context, source: SourceId) -> (Vec<SpannedToken>, Vec<LexError>) {
+    let text = &context.sources.get(source).unwrap().text;
+    let mut lexer = Lexer {
+        source,
+        text,
+        start: 0,
+        symbols: &mut context.symbols,
+        tokens: Vec::new(),
+        errors: Vec::new(),
+        in_format_string: false,
+    };
+    while lexer.inne_token() {}
+    debug_assert_eq!(lexer.start, text.len());
+    (lexer.tokens, lexer.errors)
+}
+
+pub fn escaped_byte_to_char(escaped: u8) -> Option<char> {
+    Some(match escaped {
+        b'\\' => '\\',
+        b'"' => '"',
+        b'\'' => '\'',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'{' => '{',
+        b'}' => '}',
+        _ => return None,
+    })
+}
 
 struct Cursor<'lexer, 'src> {
     lexer: &'lexer mut Lexer<'src>,
@@ -25,11 +56,11 @@ impl<'lexer, 'src> Cursor<'lexer, 'src> {
     }
 
     pub fn remaining(&self) -> &str {
-        &self.lexer.src[self.end..]
+        &self.lexer.text[self.end..]
     }
 
     pub fn skip(&mut self, len: usize) {
-        debug_assert!(self.end + len <= self.lexer.src.len());
+        debug_assert!(self.end + len <= self.lexer.text.len());
         self.end += len;
     }
 
@@ -60,7 +91,7 @@ impl<'lexer, 'src> Cursor<'lexer, 'src> {
 
     pub fn take_while(&mut self, pred: impl Fn(char) -> bool) -> bool {
         let mut took_any = false;
-        for c in self.lexer.src[self.end..].chars() {
+        for c in self.lexer.text[self.end..].chars() {
             if !pred(c) {
                 break;
             }
@@ -75,9 +106,9 @@ impl<'lexer, 'src> Cursor<'lexer, 'src> {
         self.lexer.errors.push((message, span));
     }
 
-    pub fn commit(self) -> (&'src str, Span<'src>) {
+    pub fn commit(self) -> (&'src str, Span) {
         self.lexer.start = self.end;
-        let text = &self.lexer.src[self.start..self.end];
+        let text = &self.lexer.text[self.start..self.end];
         let span = self.lexer.create_span(self.start, self.end);
         (text, span)
     }
@@ -143,7 +174,7 @@ impl<'lexer, 'src> Cursor<'lexer, 'src> {
     /// Returns `None` if EOF is reached before a closing delimiter.
     /// Returns `Some((text_between_delimiters, span, ends_with_quote))` otherwise.
     #[must_use]
-    fn take_string_suffix(mut self) -> Option<(&'src str, Span<'src>, bool)> {
+    fn take_string_suffix(mut self) -> Option<(&'src str, Span, bool)> {
         let is_quote = loop {
             if self.take_escape().is_some() {
                 // OK
@@ -177,11 +208,12 @@ macro_rules! rule {
 }
 
 struct Lexer<'src> {
-    src: &'src str,
+    text: &'src str,
     start: usize,
-    tokens: Vec<SpannedToken<'src>>,
-    filename: &'src str,
-    errors: Vec<LexError<'src>>,
+    symbols: &'src mut Symbols,
+    tokens: Vec<SpannedToken>,
+    source: SourceId,
+    errors: Vec<LexError>,
     in_format_string: bool,
 }
 
@@ -190,7 +222,7 @@ impl<'src> Lexer<'src> {
         Cursor::new(self)
     }
 
-    fn keyword(&mut self, keyword: &str, token: Token<'static>) -> bool {
+    fn keyword(&mut self, keyword: &str, token: Token) -> bool {
         rule!(self, cursor, if cursor.take_prefix(keyword)
             && cursor.peek().is_none_or(|c| !c.is_alphabetic()),
         {
@@ -199,15 +231,15 @@ impl<'src> Lexer<'src> {
         })
     }
 
-    fn symbol(&mut self, symbol: &str, token: Token<'static>) -> bool {
+    fn symbol(&mut self, symbol: &str, token: Token) -> bool {
         rule!(self, cursor, if cursor.take_prefix(symbol), {
             let (_, span) = cursor.commit();
             self.tokens.push((token, span));
         })
     }
 
-    fn create_span(&self, start: usize, end: usize) -> Span<'src> {
-        Span::new(start, end, self.filename, self.src)
+    fn create_span(&self, start: usize, end: usize) -> Span {
+        Span::new(start, end, self.source)
     }
 
     // --- Inne-specific lexing functions ---
@@ -279,14 +311,14 @@ impl<'src> Lexer<'src> {
         rule!(self, cursor, if cursor.take_if(|c| c.is_alphabetic() || c == '_'), {
             cursor.take_while(|c| c.is_alphanumeric() || c == '_');
             let (text, span) = cursor.commit();
-            self.tokens.push((Token::Ident(text), span));
+            self.tokens.push((Token::Ident(self.symbols.get_or_add(text)), span));
         })
     }
 
     fn inne_int(&mut self) -> bool {
         rule!(self, cursor, if cursor.take_while(|c| c.is_ascii_digit()), {
             let (text, span) = cursor.commit();
-            self.tokens.push((Token::Int(text), span));
+            self.tokens.push((Token::Int(self.symbols.get_or_add(text)), span));
         })
     }
 
@@ -322,9 +354,15 @@ impl<'src> Lexer<'src> {
             let pair = match cursor.take_string_suffix() {
                 Some((text, span, true)) => {
                     self.in_format_string = false;
-                    (Token::StringEnd(InneStr(text)), span)
+                    (
+                        Token::StringEnd(StringSegment(self.symbols.get_or_add(text))),
+                        span,
+                    )
                 }
-                Some((text, span, false)) => (Token::StringMiddle(InneStr(text)), span),
+                Some((text, span, false)) => (
+                    Token::StringMiddle(StringSegment(self.symbols.get_or_add(text))),
+                    span,
+                ),
                 None => return false,
             };
             self.tokens.push(pair);
@@ -340,15 +378,24 @@ impl<'src> Lexer<'src> {
                 cursor.end,
             );
             let (_, span) = cursor.commit();
-            self.tokens.push((Token::StringEnd(InneStr("")), span));
+            self.tokens.push((
+                Token::StringEnd(StringSegment(self.symbols.get_or_add(""))),
+                span,
+            ));
             self.in_format_string = false;
             return true;
         }
         let pair = match cursor.take_string_suffix() {
-            Some((text, span, true)) => (Token::String(InneStr(text)), span),
+            Some((text, span, true)) => (
+                Token::String(StringSegment(self.symbols.get_or_add(text))),
+                span,
+            ),
             Some((text, span, false)) => {
                 self.in_format_string = true;
-                (Token::StringStart(InneStr(text)), span)
+                (
+                    Token::StringStart(StringSegment(self.symbols.get_or_add(text))),
+                    span,
+                )
             }
             None => return false,
         };
@@ -360,7 +407,7 @@ impl<'src> Lexer<'src> {
         rule!(self, cursor, if cursor.take_prefix("//"), {
             cursor.take_while(|c| c != '\n');
             let (text, span) = cursor.commit();
-            self.tokens.push((Token::Comment(text), span));
+            self.tokens.push((Token::Comment(self.symbols.get_or_add(text)), span));
         })
     }
 
@@ -385,7 +432,7 @@ impl<'src> Lexer<'src> {
         let mut success = false; // Lexed anything
 
         self.inne_whitespace(); // Skip whitespace
-        while self.start < self.src.len() {
+        while self.start < self.text.len() {
             if self.inne_newline()
                 || self.inne_string()
                 || self.inne_comment()
@@ -416,36 +463,4 @@ impl<'src> Lexer<'src> {
         }
         success
     }
-}
-
-pub fn escaped_byte_to_char(escaped: u8) -> Option<char> {
-    Some(match escaped {
-        b'\\' => '\\',
-        b'"' => '"',
-        b'\'' => '\'',
-        b'n' => '\n',
-        b'r' => '\r',
-        b't' => '\t',
-        b'{' => '{',
-        b'}' => '}',
-        _ => return None,
-    })
-}
-
-/// Note that this will still produce a list of tokens even when errors have been encountered.
-pub fn lex<'src>(
-    src: &'src str,
-    filename: &'src str,
-) -> (Vec<SpannedToken<'src>>, Vec<LexError<'src>>) {
-    let mut lexer = Lexer {
-        src,
-        start: 0,
-        tokens: Vec::new(),
-        filename,
-        errors: Vec::new(),
-        in_format_string: false,
-    };
-    while lexer.inne_token() {}
-    debug_assert_eq!(lexer.start, src.len());
-    (lexer.tokens, lexer.errors)
 }

@@ -4,3 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+scoped-tls = "1.0.1"
+macros = { workspace = true }

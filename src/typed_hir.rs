@@ -2,26 +2,27 @@ use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
     Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Enum, Expr, For,
-    FormatString, Func, FuncId, FuncSignature, GenericId, Hir, If, Index, List, Loop, Map, Match,
-    MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Struct, StructLiteral,
-    Type, TypeDef, TypeId, Unary, UnaryOp, VarDecl, VarId, Variant, VariantLiteral, While,
+    FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Hir, If, Index, List, Loop,
+    Map, Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Struct,
+    StructLiteral, Type, TypeDef, TypeId, Unary, UnaryOp, VarDecl, VarId, Variant, VariantLiteral,
+    While,
 };
 
-use crate::{Error, Errors, Span, Spanned, hir, util::write_comma_separated};
+use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_comma_separated};
 
 /// Type-checked high-level intermediate representation.
 /// Contains type annotations for all function and variable definitions.
-pub struct TypedHir<'src> {
+pub struct TypedHir {
     /// Essentially `HashMap<VarId, VarInfo>`, but all [DefId]`s are consecutive.
-    pub vars: Vec<VarInfo<'src>>,
-    pub funcs: Vec<Func<'src>>,
-    pub types: Vec<TypeDef<'src>>,
-    pub stmts: Vec<Stmt<'src>>,
+    pub vars: Vec<VarInfo>,
+    pub funcs: Vec<Func>,
+    pub types: Vec<TypeDef>,
+    pub stmts: Vec<Stmt>,
 }
 
 #[derive(Debug)]
-pub struct VarInfo<'src> {
-    pub name: Name<'src>,
+pub struct VarInfo {
+    pub name: Name,
     pub r#type: Type,
 }
 
@@ -43,70 +44,77 @@ enum Ownership {
 use Ownership::*;
 
 // TODO: return (Option<TypedHir<'a>>, Vec<Error>) instead because the TypedHir may be recoverable on error
-pub fn typed_hir_from_hir<'a>(mut hir: Hir<'a>) -> Result<TypedHir<'a>, Vec<Error<'a>>> {
-    let vars = hir
-        .vars
-        .into_iter()
-        .map(|name| {
-            VarInfo {
-                name,
-                r#type: Type::Nothing, // Default value
+pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> Result<TypedHir, Vec<Error>> {
+    ctx.with(|| {
+        let vars = hir
+            .vars
+            .into_iter()
+            .map(|name| {
+                VarInfo {
+                    name,
+                    r#type: Type::Nothing, // Default value
+                }
+            })
+            .collect();
+        let (errors, vars) = {
+            // Workaround to make the Rust compiler understand that no component of function
+            // is actually borrowed mutably and immutably at the same time.
+            let (func_signatures, func_bodies) = hir
+                .funcs
+                .iter_mut()
+                .map(|func| func.into_parts_mut())
+                .unzip::<_, _, Vec<_>, Vec<_>>();
+            let mut checker = TypeChecker {
+                errors: Errors::new(),
+                vars,
+                func_signatures: &func_signatures,
+                current_func_signature: None,
+                current_generics: &[],
+                types: &hir.types,
+            };
+            for signature in &func_signatures {
+                checker.check_func_signature(signature);
             }
-        })
-        .collect();
-    let (errors, vars) = {
-        // Workaround to make the Rust compiler understand that no component of function
-        // is actually borrowed mutably and immutably at the same time.
-        let (func_signatures, func_bodies) = hir
-            .funcs
-            .iter_mut()
-            .map(|func| func.into_parts_mut())
-            .unzip::<_, _, Vec<_>, Vec<_>>();
-        let mut checker = TypeChecker {
-            errors: Errors::new(),
-            vars,
-            func_signatures: &func_signatures,
-            current_func_signature: None,
-            current_generics: &[],
-            types: &hir.types,
+            checker.check_stmts(&mut hir.stmts);
+            checker.check_types();
+            for (func_signature, func_body) in std::iter::zip(&func_signatures, func_bodies) {
+                let stmts = match func_body {
+                    FuncBody::Normal(stmts) => stmts,
+                    // Already compiled, does not require checking.
+                    FuncBody::Compiled(_) => continue,
+                };
+                checker.current_func_signature = Some(func_signature);
+                checker.with_generics(func_signature.generics, |checker| {
+                    checker.check_stmts(stmts);
+                });
+                checker.current_func_signature = None;
+            }
+            (checker.errors, checker.vars)
         };
-        for signature in &func_signatures {
-            checker.check_func_signature(signature);
+        if !errors.is_empty() {
+            return Err(errors.into_inner());
         }
-        checker.check_stmts(&mut hir.stmts);
-        checker.check_types();
-        for (func_signature, func_body) in std::iter::zip(&func_signatures, func_bodies) {
-            checker.current_func_signature = Some(func_signature);
-            checker.with_generics(func_signature.generics, |checker| {
-                checker.check_stmts(func_body)
-            });
-            checker.current_func_signature = None;
-        }
-        (checker.errors, checker.vars)
-    };
-    if !errors.is_empty() {
-        return Err(errors.into_inner());
-    }
-    debug_assert!(vars.iter().all(|var| { var.r#type != Type::UNKNOWN }));
-    Ok(TypedHir {
-        vars,
-        stmts: hir.stmts,
-        funcs: hir.funcs,
-        types: hir.types,
+        debug_assert!(vars.iter().all(|var| { var.r#type != Type::UNKNOWN }));
+        Ok(TypedHir {
+            vars,
+            stmts: hir.stmts,
+            funcs: hir.funcs,
+            types: hir.types,
+        })
     })
 }
 
-struct TypeChecker<'src, 'hir> {
-    errors: Errors<'src>,
-    vars: Vec<VarInfo<'src>>,
-    func_signatures: &'hir [FuncSignature<'hir, 'src>],
-    current_func_signature: Option<&'hir FuncSignature<'hir, 'src>>,
-    current_generics: &'hir [Name<'src>],
-    types: &'hir [TypeDef<'src>],
+struct TypeChecker<'hir> {
+    errors: Errors,
+    vars: Vec<VarInfo>,
+    func_signatures: &'hir [FuncSignature<'hir>],
+    current_func_signature: Option<&'hir FuncSignature<'hir>>,
+    current_generics: &'hir [Name],
+    types: &'hir [TypeDef],
 }
 
-impl<'src, 'hir> TypeChecker<'src, 'hir> {
-    fn check_func_signature(&mut self, func: &'hir FuncSignature<'hir, 'src>) {
+impl<'hir> TypeChecker<'hir> {
+    fn check_func_signature(&mut self, func: &'hir FuncSignature<'hir>) {
         self.current_func_signature = Some(func);
         self.with_generics(func.generics, |_self| {
             let FuncSignature {
@@ -136,7 +144,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
                     )
                 }
             });
-            if name.0 == "main" {
+            if name.0 == SymbolId::MAIN {
                 if !params.is_empty() {
                     _self.errors
                         .add("The 'main' function may not have any parameters", name.1);
@@ -169,7 +177,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn check_stmt(&mut self, stmt: &mut Stmt<'src>) {
+    fn check_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
             Stmt::VarDecl(VarDecl {
                 var_id,
@@ -340,10 +348,10 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
 
     fn check_match_arm(
         &mut self,
-        arm: &mut MatchArm<'src>,
-        used_variants: &mut [Option<Span<'src>>],
+        arm: &mut MatchArm,
+        used_variants: &mut [Option<Span>],
         generics: &Vec<Type>,
-        r#enum: &Enum<'src>,
+        r#enum: &Enum,
     ) {
         let variants = &r#enum.variants;
         let MatchArm { pattern, body } = arm;
@@ -408,7 +416,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         self.check_stmts(body);
     }
 
-    fn check_stmts(&mut self, stmts: &mut [Stmt<'src>]) {
+    fn check_stmts(&mut self, stmts: &mut [Stmt]) {
         for stmt in stmts {
             self.check_stmt(stmt);
         }
@@ -418,7 +426,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
     /// May change `expr` to `Expr::Ref` or `Expr::Deref` if its ownership can be coerced.
     fn check_expr(
         &mut self,
-        (expr, span): &mut SpannedExpr<'src>,
+        (expr, span): &mut SpannedExpr,
         required_ownership: Ownership,
     ) -> Type {
         let r#type = match expr {
@@ -636,7 +644,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn check_binary(&mut self, (binary, span): Spanned<'src, &mut Binary<'src>>) -> Type {
+    fn check_binary(&mut self, (binary, span): Spanned<&mut Binary>) -> Type {
         let left_type = self.check_expr(&mut binary.left, Immediate);
         let right_type = self.check_expr(&mut binary.right, Immediate);
         let or_type = left_type.or(&right_type); // Known if either one is known
@@ -693,7 +701,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn check_unary(&mut self, (unary, span): Spanned<'src, &mut Unary<'src>>) -> Type {
+    fn check_unary(&mut self, (unary, span): Spanned<&mut Unary>) -> Type {
         let expr_type = self.check_expr(&mut unary.expr, Immediate);
         match unary.op.0 {
             UnaryOp::Neg => {
@@ -722,7 +730,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         expr_type
     }
 
-    fn check_call(&mut self, (call, span): Spanned<'src, &mut Call<'src>>) -> Type {
+    fn check_call(&mut self, (call, span): Spanned<&mut Call>) -> Type {
         if call.func_id == FuncId::PRINT {
             // print(...) accepts any number of arguments of any type.
             for arg in &mut call.args {
@@ -980,7 +988,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         return_type.0.clone()
     }
 
-    fn check_list(&mut self, (list, span): Spanned<'src, &mut List<'src>>) -> Type {
+    fn check_list(&mut self, (list, span): Spanned<&mut List>) -> Type {
         if list.elements.is_empty() {
             self.errors.add(
                 "An empty list must have an element type specified. Example: [<int>]",
@@ -1007,7 +1015,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         Type::List(Box::new(first_element_type))
     }
 
-    fn check_map(&mut self, (map, span): Spanned<'src, &mut Map<'src>>) -> Type {
+    fn check_map(&mut self, (map, span): Spanned<&mut Map>) -> Type {
         if map.pairs.is_empty() {
             self.errors.add(
                 "An empty map must have a key and value type specified. Example: {<string, int>}",
@@ -1054,7 +1062,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn check_index(&mut self, (index, span): Spanned<'src, &mut Index<'src>>) -> Type {
+    fn check_index(&mut self, (index, span): Spanned<&mut Index>) -> Type {
         let expr_type = self.check_expr(&mut index.expr, Immediate);
         let index_type = self.check_expr(&mut index.index, Immediate);
         match &index.expr.0 {
@@ -1115,7 +1123,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }.wrap_ref()
     }
 
-    fn check_member(&mut self, (member, _): Spanned<&mut Member<'src>>) -> Type {
+    fn check_member(&mut self, (member, _): Spanned<&mut Member>) -> Type {
         let expr_type = self.check_expr(&mut member.expr, Immediate);
         if !expr_type.is_known() {
             return Type::UNKNOWN.wrap_ref();
@@ -1163,7 +1171,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn check_type(&mut self, (r#type, span): &Spanned<'src, Type>) {
+    fn check_type(&mut self, (r#type, span): &Spanned<Type>) {
         let Type::Named { id, generics } = r#type else {
             return;
         };
@@ -1184,11 +1192,7 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn with_generics<T>(
-        &mut self,
-        generics: &'hir [Name<'src>],
-        func: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+    fn with_generics<T>(&mut self, generics: &'hir [Name], func: impl FnOnce(&mut Self) -> T) -> T {
         debug_assert!(self.current_generics.is_empty());
         self.current_generics = generics;
         let value = func(self);
@@ -1198,9 +1202,9 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
 
     fn verify_generic_constraints(
         &mut self,
-        constraints: &HashMap<GenericId, Vec<(Type, Span<'src>)>>,
-        def_generics: &[Name<'src>],
-        def_name: Name<'src>,
+        constraints: &HashMap<GenericId, Vec<(Type, Span)>>,
+        def_generics: &[Name],
+        def_name: Name,
         item_text: &'static str,
         def_text: &'static str,
     ) {
@@ -1252,8 +1256,8 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
     fn display_with_generics<'a>(
         &'a self,
         r#type: &'a Type,
-        generics: &'a [Name<'a>],
-    ) -> Display<'a, 'a, &'a Type> {
+        generics: &'a [Name],
+    ) -> Display<'a, &'a Type> {
         Display {
             types: &self.types,
             generic_names: generics,
@@ -1261,14 +1265,14 @@ impl<'src, 'hir> TypeChecker<'src, 'hir> {
         }
     }
 
-    fn display<'a>(&'a self, r#type: &'a Type) -> Display<'a, 'a, &'a Type> {
+    fn display<'a>(&'a self, r#type: &'a Type) -> Display<'a, &'a Type> {
         self.display_with_generics(r#type, self.current_generics)
     }
 }
 
 fn generic_values_from_constraints(
     num_generics: usize,
-    generic_constraints: &HashMap<GenericId, Vec<(Type, Span<'_>)>>,
+    generic_constraints: &HashMap<GenericId, Vec<(Type, Span)>>,
 ) -> Vec<Type> {
     (0..num_generics)
         .map(|i| match generic_constraints.get(&GenericId(i)) {
@@ -1300,12 +1304,12 @@ fn does_not_conform_to(r#type: &Type, other: &Type) -> bool {
     r#type.is_known() && other.is_known() && !matches!(other, Type::Generic(_)) && r#type != other
 }
 
-fn extract_generic_constraints<'src>(
+fn extract_generic_constraints(
     value_type: &Type,
-    value_span: Span<'src>,
+    value_span: Span,
     def_type: &Type,
-    def_span: Span<'src>,
-    constraints: &mut HashMap<GenericId, Vec<(Type, Span<'src>)>>,
+    def_span: Span,
+    constraints: &mut HashMap<GenericId, Vec<(Type, Span)>>,
 ) {
     if !value_type.is_known() || !def_type.is_known() {
         return;
@@ -1379,19 +1383,19 @@ fn foreach_generic(r#type: &Type, func: &mut impl FnMut(GenericId)) {
     }
 }
 
-struct Display<'hir, 'src, T> {
-    types: &'hir [TypeDef<'src>],
-    generic_names: &'hir [(&'src str, Span<'src>)],
+struct Display<'hir, T> {
+    types: &'hir [TypeDef],
+    generic_names: &'hir [(SymbolId, Span)],
     value: T,
 }
 
-impl<T> Display<'_, '_, T> {
+impl<T> Display<'_, T> {
     fn with(&self, value: T) -> Self {
         Self { value, ..*self }
     }
 }
 
-impl std::fmt::Display for Display<'_, '_, &'_ Type> {
+impl std::fmt::Display for Display<'_, &'_ Type> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
             types,
@@ -1415,7 +1419,7 @@ impl std::fmt::Display for Display<'_, '_, &'_ Type> {
             }
             Type::Named { id, generics } => {
                 let name = types[id.get()].name();
-                f.write_str(name.0)?;
+                write!(f, "{}", name.0)?;
                 if !generics.is_empty() {
                     f.write_str("<")?;
                     write_comma_separated(f, generics.iter().map(|generic| self.with(generic)))?;
@@ -1425,7 +1429,7 @@ impl std::fmt::Display for Display<'_, '_, &'_ Type> {
             }
             Type::Generic(generic_id) => {
                 let name = generic_names[generic_id.get()];
-                f.write_str(name.0)
+                write!(f, "{}", name.0)
             }
             Type::UnknownGeneric => f.write_str("?"),
         }

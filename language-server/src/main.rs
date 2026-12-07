@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use diagnostics::extract_diagnostics;
-use inne::{ModuleId, Span, Token};
+use inne::{Context, Source, SourceId, Span, Token};
 use semantic_tokens::extract_semantic_tokens;
 use tokio::sync::RwLock;
 use tower_lsp_server::jsonrpc::{self, Result};
@@ -82,7 +82,7 @@ pub fn offset_at_position(source: &str, position: Position) -> Option<usize> {
     None
 }
 
-pub fn span_to_ls_range(source: &str, span: Span<'_>) -> Range {
+pub fn span_to_ls_range(source: &str, span: Span) -> Range {
     let mut line = 0;
     let mut character = 0;
     let start = position_at_end(&source[..span.start], &mut line, &mut character);
@@ -154,7 +154,7 @@ impl LanguageServer for Backend {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         eprintln!("Received did_open event.");
         let uri = params.text_document.uri;
-        let source = params.text_document.text;
+        let text = params.text_document.text;
         let version = params.text_document.version;
         let Some(path) = uri_to_path(&uri) else {
             eprintln!("The provided URI is not a file: '{}'", uri.as_str());
@@ -170,7 +170,7 @@ impl LanguageServer for Backend {
         let mut projects = self.projects.write().await;
         for project in projects.iter_mut() {
             if let Some(file) = project.get_file_mut(&uri) {
-                file.source = source;
+                file.source.text = text;
                 file.version = Some(version);
                 eprintln!("Updated file: '{}'", uri.as_str());
                 self.publish_diagnostics(&project).await;
@@ -180,7 +180,7 @@ impl LanguageServer for Backend {
         if let Some(mut project) = Project::new(&root_path) {
             match project.files.iter_mut().find(|file| file.uri == uri) {
                 Some(file) => {
-                    file.source = source;
+                    file.source.text = text;
                     file.version = Some(version);
                     eprintln!("Created project containing new file: '{}'", uri.as_str());
                 }
@@ -189,11 +189,14 @@ impl LanguageServer for Backend {
                         "Could not find file at '{}' in the newly loaded project. Creating new virtual file.",
                         path.display(),
                     );
-                    let relative_path = path.strip_prefix(root_path.parent().unwrap()).unwrap();
-                    let id = ModuleId::new(relative_path);
-                    project
-                        .files
-                        .push(File::new(&uri, id, source, Some(version)));
+                    let path = path
+                        .strip_prefix(root_path.parent().unwrap())
+                        .unwrap()
+                        .to_str()
+                        .expect("Invalid unicode path")
+                        .to_string();
+                    let source = Source { path, text };
+                    project.files.push(File::new(&uri, source, Some(version)));
                 }
             }
             self.publish_diagnostics(&project).await;
@@ -221,20 +224,20 @@ impl LanguageServer for Backend {
         if file.version.is_some_and(|version| version >= new_version) {
             return;
         }
-        let source = &mut file.source;
+        let text = &mut file.source.text;
         for change in params.content_changes {
             match change.range {
                 Some(range) => {
                     assert!(range.start <= range.end);
-                    let Some((start, end)) = offset_at_position(source, range.start)
-                        .zip(offset_at_position(source, range.end))
+                    let Some((start, end)) = offset_at_position(text, range.start)
+                        .zip(offset_at_position(text, range.end))
                     else {
                         eprintln!("ERROR: Invalid change range: {range:?}");
                         return;
                     };
-                    source.replace_range(start..end, &change.text);
+                    text.replace_range(start..end, &change.text);
                 }
-                None => *source = change.text,
+                None => *text = change.text,
             }
         }
         file.version = Some(new_version);
@@ -242,7 +245,7 @@ impl LanguageServer for Backend {
         eprintln!(
             "Updated file ({:?}): '{}'",
             end_instant - start_instant,
-            file.name
+            file.source.path
         );
         self.publish_diagnostics(project).await;
     }
@@ -341,8 +344,8 @@ impl LanguageServer for Backend {
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let projects = self.projects.read().await;
         let file = get_file(&projects, &params.text_document.uri).unwrap();
-        let mut output = String::with_capacity(file.source.len());
-        match format::format(&file.source, &mut output) {
+        let mut output = String::with_capacity(file.source.text.len());
+        match format::format(file.source.text.clone(), &mut output) {
             Some(Ok(())) => Ok(Some(vec![TextEdit {
                 // Overwrite the entire file.
                 // TODO: only report changes
@@ -351,7 +354,7 @@ impl LanguageServer for Backend {
                         line: 0,
                         character: 0,
                     },
-                    end: position_at_end(&file.source, &mut 0, &mut 0),
+                    end: position_at_end(&file.source.text, &mut 0, &mut 0),
                 },
                 new_text: output,
             }])),
@@ -360,7 +363,10 @@ impl LanguageServer for Backend {
                 ..jsonrpc::Error::internal_error()
             }),
             None => {
-                eprintln!("Failed to format file '{}' due to parse errors.", file.name);
+                eprintln!(
+                    "Failed to format file '{}' due to parse errors.",
+                    file.source.path
+                );
                 Ok(None)
             }
         }
@@ -381,12 +387,17 @@ impl LanguageServer for Backend {
             .find(|project| project.get_file(&uri).is_some())
             .unwrap();
         let file = get_file(&projects, &uri).unwrap();
-        let Some(offset) = offset_at_position(&file.source, position) else {
+        let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("Document highlight: Invalid position {:?}", position);
             return Ok(None);
         };
-        let (Some(tokens), _) = inne::lex(&file.source, &file.name) else {
-            eprintln!("Document highlight: Failed to lex file '{}'", file.name);
+        let mut ctx = Context::new();
+        let source_id = ctx.sources.add(file.source.clone());
+        let (Some(tokens), _) = inne::lex(&mut ctx, source_id) else {
+            eprintln!(
+                "Document highlight: Failed to lex file '{}'",
+                file.source.path
+            );
             return Ok(None);
         };
         let Some((token, span)) = search::tokens_find(&tokens, offset) else {
@@ -394,7 +405,7 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
         let mut highlights = vec![DocumentHighlight {
-            range: span_to_ls_range(&file.source, span),
+            range: span_to_ls_range(&file.source.text, span),
             kind: None,
         }];
         match token {
@@ -405,21 +416,21 @@ impl LanguageServer for Backend {
             // Valid, but currently only identifiers and keywords are highlighted.
             _ => return Ok(None),
         }
-        let (Some(hir), _) = project.compile_to_hir() else {
+        let (_ctx, Some(hir), _) = project.compile_to_hir() else {
             eprintln!(
                 "Document highlight: Failed to compile file '{}' to HIR",
-                file.name
+                file.source.path
             );
             return Ok(Some(highlights));
         };
-        let ids = search::extract_ids(&hir);
+        let ids = search::extract_idents(&hir);
         if let Some((_, id, _)) = ids.iter().find(|(id_span, _, _)| *id_span == span) {
             for (other_span, other_id, _) in &ids {
-                if *id == *other_id && other_span.filename == span.filename {
+                if *id == *other_id && other_span.source == span.source {
                     // NOTE: computing span from scratch every time is inefficient for large files,
                     //       but that is not relevant for the current state of the project
                     highlights.push(DocumentHighlight {
-                        range: span_to_ls_range(&file.source, *other_span),
+                        range: span_to_ls_range(&file.source.text, *other_span),
                         kind: None,
                     });
                 }
@@ -441,36 +452,39 @@ impl LanguageServer for Backend {
             .find(|project| project.get_file(&uri).is_some())
             .unwrap();
         let file = get_file(&projects, &uri).unwrap();
-        let Some(offset) = offset_at_position(&file.source, position) else {
+        let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("References: Invalid position {:?}", position);
             // TODO: error
             return Ok(None);
         };
-        let (Some(hir), _) = project.compile_to_hir() else {
-            eprintln!("References: Failed to compile file '{}' to HIR", file.name);
+        let (ctx, Some(hir), _) = project.compile_to_hir() else {
+            eprintln!(
+                "References: Failed to compile file '{}' to HIR",
+                file.source.path
+            );
             // TODO: error
             return Ok(None);
         };
-        let ids = search::extract_ids(&hir);
-        let Some(&(_, id_under_cursor, _)) = ids
-            .iter()
-            .find(|(id_span, _, _)| id_span.filename == file.name && id_span.contains(offset))
-        else {
+        let target_source_id = ctx.sources.find(&file.source.path).unwrap();
+        let idents = search::extract_idents(&hir);
+        let Some(&(_, ident_under_cursor, _)) = idents.iter().find(|(ident_span, _, _)| {
+            ident_span.source == target_source_id && ident_span.contains(offset)
+        }) else {
             eprintln!("References: No searchable identifier found under cursor");
             return Ok(None);
         };
-        let filename_to_file = project
+        let source_id_to_file = project
             .files
             .iter()
-            .map(|file| (file.name.as_str(), file))
-            .collect::<HashMap<_, _>>();
+            .map(|file| (ctx.sources.find(&file.source.path).unwrap(), file))
+            .collect::<HashMap<SourceId, _>>();
         let mut references = Vec::new();
-        for (span, id, is_def) in ids {
-            if id == id_under_cursor && (!is_def || include_declaration) {
-                let file = filename_to_file[span.filename];
+        for (span, ident, is_def) in idents {
+            if ident == ident_under_cursor && (!is_def || include_declaration) {
+                let file = source_id_to_file[&span.source];
                 references.push(Location {
                     uri: file.uri.clone(),
-                    range: span_to_ls_range(&file.source, span),
+                    range: span_to_ls_range(&file.source.text, span),
                 });
             }
         }

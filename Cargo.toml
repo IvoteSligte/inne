@@ -8,15 +8,18 @@ build = "./build.rs"
 clap = { workspace = true } # Binary-only
 parser = { workspace = true }
 error = { workspace = true }
+macros = { workspace = true }
 indentify = { workspace = true }
+toml_edit = "0.25.21"
 
 [workspace]
-members = ["parser", "error", "format", "language-server"]
+members = ["parser", "error", "format", "macros", "language-server"]
 
 [workspace.dependencies]
 parser = { package = "inne_parser", path = "./parser" }
 error = { package = "inne_error", path = "./error" }
 format = { package = "inne_format", path = "./format" }
+macros = { package = "inne_macros", path = "./macros" }
 inne = { package = "inne", path = "." }
 indentify = "0.1.2"
 clap = { version = "4.6.7", features = ["derive"] }

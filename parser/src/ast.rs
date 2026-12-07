@@ -1,126 +1,124 @@
-use crate::{InneStr, Span, Spanned, util::write_comma_separated};
+use crate::{Span, Spanned, StringSegment, SymbolId, util::write_comma_separated};
 
 #[derive(Debug)]
-pub struct Ast<'a> {
-    pub stmts: Vec<Stmt<'a>>,
+pub struct Ast {
+    pub stmts: Vec<Stmt>,
 }
 
-pub type SpannedStr<'a> = Spanned<'a, &'a str>;
-pub type Name<'a> = SpannedStr<'a>;
-pub type SpannedInneStr<'a> = Spanned<'a, InneStr<'a>>;
+pub type Name = Spanned<SymbolId>;
 
 #[derive(Debug)]
-pub enum Stmt<'a> {
-    Import(Import<'a>),
-    Func(Func<'a>),
-    Struct(Struct<'a>),
-    Enum(Enum<'a>),
-    VarDecl(VarDecl<'a>),
-    Expr(SpannedExpr<'a>),
-    Assign(Assign<'a>),
-    If(If<'a>),
-    Match(Match<'a>),
-    For(For<'a>),
-    While(While<'a>),
-    Loop(Loop<'a>),
-    Break(Span<'a>),
-    Continue(Span<'a>),
-    Return(Spanned<'a, Option<SpannedExpr<'a>>>),
+pub enum Stmt {
+    Import(Import),
+    Func(Func),
+    Struct(Struct),
+    Enum(Enum),
+    VarDecl(VarDecl),
+    Expr(SpannedExpr),
+    Assign(Assign),
+    If(If),
+    Match(Match),
+    For(For),
+    While(While),
+    Loop(Loop),
+    Break(Span),
+    Continue(Span),
+    Return(Spanned<Option<SpannedExpr>>),
 }
 
-pub type Block<'a> = Vec<Stmt<'a>>;
+pub type Block = Vec<Stmt>;
 
 #[derive(Debug, Clone)]
-pub struct Type<'a> {
+pub struct Type {
     /// Uses `%tuple` to indicate tuple types.
-    pub name: Name<'a>,
-    pub generics: Vec<SpannedType<'a>>,
+    pub name: Name,
+    pub generics: Vec<SpannedType>,
 }
 
-pub type SpannedType<'a> = Spanned<'a, Type<'a>>;
+pub type SpannedType = Spanned<Type>;
 
 #[derive(Debug)]
-pub struct Import<'a> {
-    pub path: Spanned<'a, Vec<Name<'a>>>,
-}
-
-#[derive(Debug)]
-pub struct Func<'a> {
-    pub name: Name<'a>,
-    pub generics: Vec<Name<'a>>,
-    pub params: Vec<Param<'a>>,
-    pub return_type: Option<SpannedType<'a>>,
-    pub body: Block<'a>,
+pub struct Import {
+    pub path: Spanned<Vec<Name>>,
 }
 
 #[derive(Debug)]
-pub struct Param<'a> {
-    pub name: Name<'a>,
-    pub reference: Option<Span<'a>>,
-    pub r#type: SpannedType<'a>,
+pub struct Func {
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub params: Vec<Param>,
+    pub return_type: Option<SpannedType>,
+    pub body: Block,
 }
 
 #[derive(Debug)]
-pub struct Struct<'a> {
-    pub name: Name<'a>,
-    pub generics: Vec<Name<'a>>,
-    pub fields: Vec<Field<'a>>,
+pub struct Param {
+    pub name: Name,
+    pub reference: Option<Span>,
+    pub r#type: SpannedType,
 }
 
 #[derive(Debug)]
-pub struct Field<'a> {
-    pub name: Name<'a>,
-    pub r#type: SpannedType<'a>,
+pub struct Struct {
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub fields: Vec<Field>,
 }
 
 #[derive(Debug)]
-pub struct Enum<'a> {
-    pub name: Name<'a>,
-    pub generics: Vec<Name<'a>>,
-    pub variants: Vec<Variant<'a>>,
+pub struct Field {
+    pub name: Name,
+    pub r#type: SpannedType,
 }
 
 #[derive(Debug)]
-pub struct Variant<'a> {
-    pub name: Name<'a>,
-    pub payload: Option<SpannedType<'a>>,
+pub struct Enum {
+    pub name: Name,
+    pub generics: Vec<Name>,
+    pub variants: Vec<Variant>,
 }
 
 #[derive(Debug)]
-pub struct VarDecl<'a> {
-    pub name: Name<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct Variant {
+    pub name: Name,
+    pub payload: Option<SpannedType>,
 }
 
 #[derive(Debug)]
-pub enum Expr<'a> {
-    Binary(Binary<'a>),
-    Unary(Unary<'a>),
-    Call(Call<'a>),
-    EmptyList(EmptyList<'a>),
-    List(List<'a>),
-    EmptyMap(EmptyMap<'a>),
-    Map(Map<'a>),
-    StructLiteral(StructLiteral<'a>),
-    VariantLiteral(VariantLiteral<'a>),
-    Member(Member<'a>),
-    Index(Index<'a>),
-    Range(Range<'a>),
-    Var(&'a str),
-    Int(&'a str),
+pub struct VarDecl {
+    pub name: Name,
+    pub value: SpannedExpr,
+}
+
+#[derive(Debug)]
+pub enum Expr {
+    Binary(Binary),
+    Unary(Unary),
+    Call(Call),
+    EmptyList(EmptyList),
+    List(List),
+    EmptyMap(EmptyMap),
+    Map(Map),
+    StructLiteral(StructLiteral),
+    VariantLiteral(VariantLiteral),
+    Member(Member),
+    Index(Index),
+    Range(Range),
+    Var(SymbolId),
+    Int(SymbolId),
     Bool(bool),
     Char(char),
-    String(InneStr<'a>),
-    FormatString(FormatString<'a>),
+    String(StringSegment),
+    FormatString(FormatString),
 }
 
-pub type SpannedExpr<'a> = Spanned<'a, Expr<'a>>;
+pub type SpannedExpr = Spanned<Expr>;
 
 #[derive(Debug)]
-pub struct Binary<'a> {
-    pub op: Spanned<'a, BinaryOp>,
-    pub left: Box<SpannedExpr<'a>>,
-    pub right: Box<SpannedExpr<'a>>,
+pub struct Binary {
+    pub op: Spanned<BinaryOp>,
+    pub left: Box<SpannedExpr>,
+    pub right: Box<SpannedExpr>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,9 +140,9 @@ pub enum BinaryOp {
 }
 
 #[derive(Debug)]
-pub struct Unary<'a> {
-    pub op: Spanned<'a, UnaryOp>,
-    pub expr: Box<SpannedExpr<'a>>,
+pub struct Unary {
+    pub op: Spanned<UnaryOp>,
+    pub expr: Box<SpannedExpr>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,86 +152,86 @@ pub enum UnaryOp {
 }
 
 #[derive(Debug)]
-pub struct Call<'a> {
-    pub name: Name<'a>,
-    pub args: Vec<SpannedExpr<'a>>,
+pub struct Call {
+    pub name: Name,
+    pub args: Vec<SpannedExpr>,
 }
 
 #[derive(Debug)]
-pub struct EmptyList<'a> {
-    pub element_type: SpannedType<'a>,
+pub struct EmptyList {
+    pub element_type: SpannedType,
 }
 
 #[derive(Debug)]
-pub struct List<'a> {
-    pub elements: Vec<SpannedExpr<'a>>,
+pub struct List {
+    pub elements: Vec<SpannedExpr>,
 }
 
 #[derive(Debug)]
-pub struct EmptyMap<'a> {
-    pub key_type: SpannedType<'a>,
-    pub value_type: SpannedType<'a>,
+pub struct EmptyMap {
+    pub key_type: SpannedType,
+    pub value_type: SpannedType,
 }
 
 #[derive(Debug)]
-pub struct Map<'a> {
-    pub pairs: Vec<Pair<'a>>,
+pub struct Map {
+    pub pairs: Vec<Pair>,
 }
 
 #[derive(Debug)]
-pub struct Pair<'a> {
-    pub key: SpannedExpr<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct Pair {
+    pub key: SpannedExpr,
+    pub value: SpannedExpr,
 }
 
 #[derive(Debug)]
-pub struct StructLiteral<'a> {
-    pub name: Name<'a>,
-    pub fields: Vec<FieldLiteral<'a>>,
+pub struct StructLiteral {
+    pub name: Name,
+    pub fields: Vec<FieldLiteral>,
 }
 
 #[derive(Debug)]
-pub struct FieldLiteral<'a> {
-    pub name: Name<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct FieldLiteral {
+    pub name: Name,
+    pub value: SpannedExpr,
 }
 
 #[derive(Debug)]
-pub struct VariantLiteral<'a> {
-    pub enum_name: Name<'a>,
-    pub name: Name<'a>,
-    pub payload: Option<Box<SpannedExpr<'a>>>,
+pub struct VariantLiteral {
+    pub enum_name: Name,
+    pub name: Name,
+    pub payload: Option<Box<SpannedExpr>>,
 }
 
 #[derive(Debug)]
-pub struct Member<'a> {
-    pub expr: Box<SpannedExpr<'a>>,
-    pub member: Name<'a>,
+pub struct Member {
+    pub expr: Box<SpannedExpr>,
+    pub member: Name,
 }
 
 #[derive(Debug)]
-pub struct Index<'a> {
-    pub expr: Box<SpannedExpr<'a>>,
-    pub index: Box<SpannedExpr<'a>>,
+pub struct Index {
+    pub expr: Box<SpannedExpr>,
+    pub index: Box<SpannedExpr>,
 }
 
 #[derive(Debug)]
-pub struct Range<'a> {
-    pub start: Box<SpannedExpr<'a>>,
-    pub end: Box<SpannedExpr<'a>>,
+pub struct Range {
+    pub start: Box<SpannedExpr>,
+    pub end: Box<SpannedExpr>,
 }
 
 #[derive(Debug)]
-pub struct FormatString<'a> {
-    pub segments: Vec<(SpannedInneStr<'a>, SpannedExpr<'a>)>,
-    pub end_text: SpannedInneStr<'a>,
+pub struct FormatString {
+    pub segments: Vec<(Spanned<StringSegment>, SpannedExpr)>,
+    pub end_text: Spanned<StringSegment>,
 }
 
 #[derive(Debug)]
-pub struct Assign<'a> {
-    pub op: Spanned<'a, AssignOp>,
-    pub target: SpannedExpr<'a>,
-    pub value: SpannedExpr<'a>,
+pub struct Assign {
+    pub op: Spanned<AssignOp>,
+    pub target: SpannedExpr,
+    pub value: SpannedExpr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,55 +245,52 @@ pub enum AssignOp {
 }
 
 #[derive(Debug)]
-pub struct If<'a> {
-    pub cond: SpannedExpr<'a>,
-    pub then: Block<'a>,
-    pub else_ifs: Vec<(SpannedExpr<'a>, Block<'a>)>,
-    pub r#else: Option<Block<'a>>,
+pub struct If {
+    pub cond: SpannedExpr,
+    pub then: Block,
+    pub else_ifs: Vec<(SpannedExpr, Block)>,
+    pub r#else: Option<Block>,
 }
 
 #[derive(Debug)]
-pub struct Match<'a> {
-    pub expr: SpannedExpr<'a>,
-    pub arms: Vec<MatchArm<'a>>,
+pub struct Match {
+    pub expr: SpannedExpr,
+    pub arms: Vec<MatchArm>,
 }
 
 #[derive(Debug)]
-pub struct MatchArm<'a> {
-    pub pattern: Pattern<'a>,
-    pub body: Block<'a>,
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
 }
 
 #[derive(Debug)]
-pub enum Pattern<'a> {
-    Variant {
-        name: Name<'a>,
-        payload: Option<Name<'a>>,
-    },
+pub enum Pattern {
+    Variant { name: Name, payload: Option<Name> },
 }
 
 #[derive(Debug)]
-pub struct For<'a> {
-    pub var: Name<'a>,
-    pub iter: SpannedExpr<'a>,
-    pub body: Block<'a>,
+pub struct For {
+    pub var: Name,
+    pub iter: SpannedExpr,
+    pub body: Block,
 }
 
 #[derive(Debug)]
-pub struct While<'a> {
-    pub cond: SpannedExpr<'a>,
-    pub body: Block<'a>,
+pub struct While {
+    pub cond: SpannedExpr,
+    pub body: Block,
 }
 
 #[derive(Debug)]
-pub struct Loop<'a> {
-    pub body: Block<'a>,
+pub struct Loop {
+    pub body: Block,
 }
 
-impl std::fmt::Display for Type<'_> {
+impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { name, generics } = self;
-        f.write_str(name.0)?;
+        name.0.with(|str| f.write_str(str))?;
         if !generics.is_empty() {
             f.write_str("<")?;
             write_comma_separated(f, generics.iter().map(|(generic, _)| generic))?;

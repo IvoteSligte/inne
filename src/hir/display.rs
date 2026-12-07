@@ -40,7 +40,7 @@ impl std::fmt::Display for Display<&Type> {
     }
 }
 
-impl std::fmt::Display for Hir<'_> {
+impl std::fmt::Display for Hir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // NOTE: Not sure why it doesn't work without the dyn conversion.
         let f: &mut dyn std::fmt::Write = &mut IndentWriter::new("    ", f);
@@ -53,6 +53,7 @@ impl std::fmt::Display for Hir<'_> {
 
         for Func {
             id,
+            source_id: _,
             name: (name, _),
             generics,
             params,
@@ -86,13 +87,18 @@ impl std::fmt::Display for Hir<'_> {
             }
             write!(f, ") ")?;
             if let Some((return_type, _)) = return_type {
-                write!(f, "-> {} ", Display(return_type))?;
+                write!(f, "-> {}", Display(return_type))?;
             }
-            writeln!(f, "{{{INDENT}")?;
-            for stmt in body {
-                writeln!(f, "{stmt}")?;
+            match body {
+                FuncBody::Normal(stmts) => {
+                    writeln!(f, " {{{INDENT}")?;
+                    for stmt in stmts {
+                        writeln!(f, "{stmt}")?;
+                    }
+                    writeln!(f, "{DEDENT}}}")?;
+                }
+                FuncBody::Compiled(_) => f.write_str(";")?,
             }
-            writeln!(f, "{DEDENT}}}")?;
         }
         for stmt in &self.stmts {
             writeln!(f, "{stmt}")?;
@@ -101,7 +107,7 @@ impl std::fmt::Display for Hir<'_> {
     }
 }
 
-impl std::fmt::Display for Stmt<'_> {
+impl std::fmt::Display for Stmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Stmt::VarDecl(VarDecl {
@@ -173,7 +179,7 @@ impl std::fmt::Display for Stmt<'_> {
     }
 }
 
-impl<'a> std::fmt::Display for Expr<'a> {
+impl std::fmt::Display for Expr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Expr::Binary(Binary { op, left, right }) => {
@@ -256,9 +262,10 @@ impl<'a> std::fmt::Display for Expr<'a> {
             Expr::FormatString(FormatString { segments, end_text }) => {
                 f.write_str("\"")?;
                 for (text, expr) in segments {
-                    write!(f, "{}{{{}}}", text.0.original(), expr.0)?;
+                    text.0
+                        .with_original(|original| write!(f, "{}{{{}}}", original, expr.0))?;
                 }
-                write!(f, "{}", end_text.0.original())?;
+                end_text.0.with_original(|original| f.write_str(original))?;
                 f.write_str("\"")?;
             }
             Expr::VarRef(_) | Expr::Deref(_) | Expr::Copy(_) => {
@@ -269,7 +276,7 @@ impl<'a> std::fmt::Display for Expr<'a> {
     }
 }
 
-impl std::fmt::Display for Pair<'_> {
+impl std::fmt::Display for Pair {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.key.0.fmt(f)?;
         f.write_str(": ")?;
@@ -277,7 +284,7 @@ impl std::fmt::Display for Pair<'_> {
     }
 }
 
-impl std::fmt::Display for FieldLiteral<'_> {
+impl std::fmt::Display for FieldLiteral {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.name.0.fmt(f)?;
         f.write_str(": ")?;
@@ -285,7 +292,7 @@ impl std::fmt::Display for FieldLiteral<'_> {
     }
 }
 
-impl std::fmt::Display for Pattern<'_> {
+impl std::fmt::Display for Pattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Pattern::Variant {
@@ -306,7 +313,7 @@ impl std::fmt::Display for Pattern<'_> {
 }
 
 // Cannot implement `std::fmt::Display` for `Block` since it is a type alias of `Vec<Stmt>`.
-fn write_block(block: &Block<'_>, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+fn write_block(block: &Block, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     writeln!(f, "{{{INDENT}")?;
     for stmt in block {
         writeln!(f, "{stmt}")?;

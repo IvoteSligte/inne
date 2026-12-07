@@ -31,7 +31,7 @@ fn main() {
             }
         };
         let mut output = String::with_capacity(source.len());
-        match format(&source, &mut output) {
+        match format(source, &mut output) {
             Some(Ok(())) => {}
             Some(Err(error)) => {
                 eprintln!("Failed to write to file '{}': {error}", path.display());

@@ -1,36 +1,42 @@
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use inne::{Error, Hir, ModuleId};
+use inne::{Context, Error, Hir, Package, Source};
 use tower_lsp_server::ls_types::*;
 
 pub struct Project {
     pub files: Vec<File>,
+    pub dependencies: Vec<Package>,
 }
 
 impl Project {
     /// Returns `None` on error.
     pub fn new(root_path: &Path) -> Option<Self> {
-        let (root_dir_path, modules) = match inne::project::read_modules(&root_path) {
+        let (root_dir_path, modules, config) = match inne::read_project(&root_path) {
             Ok(out) => out,
             Err(err) => {
                 eprintln!("Failed to read project modules: {}", err);
                 return None;
             }
         };
+        let dependencies = config
+            .as_ref()
+            .map(inne::load_dependencies)
+            .unwrap_or(Vec::new());
         Some(Self {
             files: modules
                 .into_iter()
-                .map(|(id, source)| {
+                .map(|source| {
                     // NOTE: unwrap can theoretically fail if the file was removed since the last check
-                    let path = root_dir_path.join(id.as_path());
-                    let uri = Uri::from_file_path(path).unwrap_or_else(|| {
-                        panic!("The file at '{}' does not exist", id.as_path().display())
-                    });
-                    File::new(&uri, id, source, None)
+                    let path = root_dir_path.join(&source.path);
+                    let uri = Uri::from_file_path(path)
+                        .unwrap_or_else(|| panic!("The file at '{}' does not exist", source.path));
+                    File::new(&uri, source, None)
                 })
                 .collect::<Vec<_>>(),
+            dependencies,
         })
     }
 
@@ -43,59 +49,59 @@ impl Project {
         self.files.iter_mut().find(|file| &file.uri == uri)
     }
 
-    pub fn analyze(&self) -> Vec<Error<'_>> {
+    pub fn analyze(&self) -> (Context, Vec<Error>) {
         let mut all_errors = Vec::new();
-        let (maybe_hir, errors) = self.compile_to_hir();
+        let (ctx, maybe_hir, errors) = self.compile_to_hir();
         all_errors.extend(errors);
         let Some(hir) = maybe_hir else {
-            return all_errors;
+            return (ctx, all_errors);
         };
         eprintln!("Converting HIR to Typed HIR");
-        let _typed_hir = match inne::typed_hir_from_hir(hir) {
+        let _typed_hir = match inne::construct_typed_hir(&ctx, hir) {
             Ok(typed_hir) => typed_hir,
             Err(errors) => {
                 all_errors.extend(errors);
-                return all_errors;
+                return (ctx, all_errors);
             }
         };
         eprintln!("Analyzing project yielded {} errors", all_errors.len());
         // NOTE: THIR -> MIR currently does not produce diagnostics, so it is skipped
-        all_errors
+        (ctx, all_errors)
     }
 
-    pub fn compile_to_hir(&self) -> (Option<Hir<'_>>, Vec<Error<'_>>) {
+    pub fn compile_to_hir(&self) -> (Context, Option<Hir>, Vec<Error>) {
+        let mut ctx = Context::new();
         let mut all_errors = Vec::new();
         let mut asts = Vec::new();
         for file in &self.files {
-            eprintln!("Lexing file '{}'", file.name);
-            let (maybe_tokens, errors) = inne::lex(&file.source, &file.name);
+            eprintln!("Lexing file '{}'", file.path);
+            let source_id = ctx.sources.add(file.source.clone());
+            let (maybe_tokens, errors) = inne::lex(&mut ctx, source_id);
             all_errors.extend(errors);
             let Some(tokens) = maybe_tokens else {
                 continue;
             };
-            eprintln!("Parsing file '{}'", file.name);
-            let (maybe_ast, errors) = inne::parse(&tokens);
+            eprintln!("Parsing file '{}'", file.path);
+            let (maybe_ast, errors) = inne::parse(&ctx, tokens);
             all_errors.extend(errors);
             let Some(ast) = maybe_ast else {
                 continue;
             };
-            asts.push((file, ast));
+            asts.push((source_id, ast));
         }
         if !all_errors.is_empty() {
-            return (None, all_errors);
+            return (ctx, None, all_errors);
         }
         eprintln!("Converting ASTs to HIR");
-        let asts = asts
-            .iter()
-            .map(|(file, ast)| (&file.id, file.source.as_str(), ast));
-        let hir = match inne::hir_from_ast_modules(asts) {
+        let asts = asts.iter().map(|(source_id, ast)| (*source_id, ast));
+        let hir = match inne::construct_hir(&ctx, asts, &self.dependencies) {
             Ok(hir) => hir,
             Err(errors) => {
                 all_errors.extend(errors);
-                return (None, all_errors);
+                return (ctx, None, all_errors);
             }
         };
-        (Some(hir), all_errors)
+        (ctx, Some(hir), all_errors)
     }
 }
 
@@ -122,28 +128,28 @@ pub fn find_root(path_to_file: &Path) -> Option<PathBuf> {
 pub struct File {
     pub version: Option<i32>,
     pub uri: Uri,
-    /// Human-readable filename.
-    pub name: String,
-    /// Unique identifier of the module.
-    pub id: ModuleId,
-    /// Source-code contained in the file.
-    pub source: String,
+    /// Source-code and filename of the file contained.
+    pub source: Source,
     /// The last-computed list of semantic tokens and its `result_id`.
     pub semantic_tokens: HashMap<String, (Instant, Vec<SemanticToken>)>,
 }
 
 impl File {
-    pub fn new(uri: &Uri, id: ModuleId, source: impl ToString, version: Option<i32>) -> Self {
-        let source = source.to_string();
-        let name = uri.as_str().to_string(); // TODO: better human-readable name
+    pub fn new(uri: &Uri, source: Source, version: Option<i32>) -> Self {
         Self {
             version,
             uri: uri.clone(),
-            name,
-            id,
             source,
             semantic_tokens: HashMap::new(),
         }
+    }
+}
+
+impl Deref for File {
+    type Target = Source;
+
+    fn deref(&self) -> &Self::Target {
+        &self.source
     }
 }
 

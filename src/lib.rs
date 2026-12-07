@@ -1,6 +1,7 @@
 pub mod hir;
 pub mod interpreter;
 pub mod mir;
+pub mod package;
 pub mod path;
 pub mod project;
 pub mod simple;
@@ -12,19 +13,21 @@ use std::path::PathBuf;
 
 pub use error::Errors;
 pub use error::*;
-pub use hir::{Hir, hir_from_ast_modules};
+pub use hir::{Hir, construct_hir};
 pub use interpreter::Interpreter;
-pub use mir::{Mir, mir_from_typed_hir};
-pub use parser::{self, Ast, LexError, ParseError, Span, Spanned, Token, ast};
+pub use mir::{Mir, construct_mir};
+pub use package::Package;
+pub use parser::{
+    self, Ast, Context, LexError, ParseError, Source, SourceId, Sources, Span, Spanned,
+    SpannedToken, StringSegment, SymbolId, Symbols, Token, ast,
+};
 pub use path::*;
-pub use typed_hir::{TypedHir, typed_hir_from_hir};
+pub use project::*;
+pub use typed_hir::{TypedHir, construct_typed_hir};
 pub use value::Value;
 
-pub fn lex<'src>(
-    source: &'src str,
-    filename: &'src str,
-) -> (Option<Vec<(Token<'src>, Span<'src>)>>, Vec<Error<'src>>) {
-    let (tokens, errors) = parser::lex(source, filename);
+pub fn lex(ctx: &mut Context, source: SourceId) -> (Option<Vec<(Token, Span)>>, Vec<Error>) {
+    let (tokens, errors) = parser::lex(ctx, source);
     let errors = errors
         .into_iter()
         .map(Error::from_lex_error)
@@ -32,8 +35,11 @@ pub fn lex<'src>(
     (errors.is_empty().then_some(tokens), errors)
 }
 
-pub fn parse<'src>(tokens: &[(Token<'src>, Span<'src>)]) -> (Option<Ast<'src>>, Vec<Error<'src>>) {
-    let (ast, errors) = parser::parse(tokens);
+pub fn parse(
+    ctx: &Context,
+    tokens: impl IntoIterator<Item = SpannedToken>,
+) -> (Option<Ast>, Vec<Error>) {
+    let (ast, errors) = parser::parse(ctx, tokens);
     let errors = errors
         .into_iter()
         .map(Error::from_parse_error)
@@ -50,37 +56,22 @@ pub fn compile_and_run(root_path: Option<PathBuf>) -> bool {
     (|| {
         debug_assert!(root_path.as_ref().is_none_or(|path| path.is_file()));
         let root_path = root_path.or_else(find_project_root)?;
-        let (_, files) = read_modules_in_project(&root_path)?;
+        let (_, modules, config) = read_project(&root_path)?;
+        let dependencies = config.as_ref().map(load_dependencies).unwrap_or(Vec::new());
+        let mut ctx = Context::new();
         let mut asts = Vec::new();
-        for (id, source) in &files {
-            let tokens = lex_module(id, source)?;
-            let ast = parse_tokens(&tokens)?;
-            asts.push((id, source, ast));
+        for source in modules {
+            let source_id = ctx.sources.add(source);
+            let tokens = construct_tokens(&mut ctx, source_id)?;
+            let ast = construct_ast(&ctx, tokens)?;
+            asts.push((source_id, ast));
         }
-        let ast_modules = asts
-            .iter()
-            .map(|(id, source, ast)| (*id, source.as_str(), ast));
-        let hir = hir_from_asts(ast_modules)?;
-        let typed_hir = typed_hir_from_hir(hir)?;
-        let mir = mir_from_typed_hir(&typed_hir)?;
+        let ast_refs = asts.iter().map(|(source, ast)| (*source, ast));
+        let hir = construct_hir(&ctx, ast_refs, &dependencies)?;
+        let typed_hir = construct_typed_hir(&ctx, hir)?;
+        let mir = construct_mir(&ctx, &typed_hir)?;
         Interpreter::run(&mir);
         Some(())
     })()
     .is_some()
-}
-
-mod library {
-    use std::collections::HashMap;
-
-    use crate::{hir, mir};
-
-    pub struct Library<'hir, 'src> {
-        name: &'src str,
-        modules: Vec<LibraryModule<'hir, 'src>>,
-    }
-
-    pub struct LibraryModule<'hir, 'src> {
-        func_map: HashMap<&'src str, (hir::FuncSignature<'hir, 'src>, mir::Func<'src>)>,
-        type_map: HashMap<&'src str, hir::TypeDef<'src>>,
-    }
 }

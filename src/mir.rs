@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 pub use crate::typed_hir::{FuncId, Struct, TypeId, VarId, VarInfo};
 use crate::{
-    Error, Errors, TypedHir, Value, hir::TypeDef, typed_hir as thir, usize_newtype,
+    Context, Error, Errors, TypedHir, Value, hir::TypeDef, typed_hir as thir,
     util::write_comma_separated,
 };
 
@@ -17,28 +17,34 @@ use crate::{
 
 // TODO: optimization where Copy is replaced by a Move when a value is not otherwise used
 
-pub struct Mir<'a> {
-    pub types: Vec<TypeInfo<'a>>,
-    pub funcs: Vec<Func<'a>>,
+pub struct Mir {
+    pub types: Vec<TypeInfo>,
+    pub funcs: Vec<Func>,
     /// Stack space (in number of values) used by the global scope.
     pub stack_space: usize,
     /// Basic blocks in the global scope.
     pub blocks: Vec<Block>,
 }
 
-pub enum TypeInfo<'a> {
+pub enum TypeInfo {
     Struct {
-        name: &'a str,
-        field_names: Vec<&'a str>,
+        name: String,
+        field_names: Vec<String>,
     },
     Enum {
-        name: &'a str,
-        variant_names: Vec<&'a str>,
+        name: String,
+        variant_names: Vec<String>,
     },
 }
 
-usize_newtype!(BlockId);
-usize_newtype!(LocalId);
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub BlockId with Display
+}
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub LocalId with Display
+}
 
 impl BlockId {
     pub const FINISHED: Self = Self(usize::MAX);
@@ -49,9 +55,9 @@ impl LocalId {
     pub const RETURN_VALUE: Self = Self(0);
 }
 
-#[derive(Debug)]
-pub struct Func<'a> {
-    pub name: &'a str,
+#[derive(Debug, Clone)]
+pub struct Func {
+    pub name: String,
     pub stack_space: usize,
     /// The basic blocks of the function.
     /// This is always at least 1 because the function has a return block.
@@ -59,13 +65,13 @@ pub struct Func<'a> {
 }
 
 /// A basic block.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub branch: Branch,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Branch {
     Jump(BlockId),
     Cond {
@@ -181,29 +187,22 @@ pub struct Pair {
     pub value: LocalId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Stmt {
     pub local_id: LocalId,
     pub op: Op,
 }
 
-pub fn mir_from_typed_hir<'typed_hir, 'src: 'typed_hir>(
-    typed_hir: &'typed_hir TypedHir<'src>,
-) -> Result<Mir<'src>, Vec<Error<'src>>> {
-    Constructor::map_typed_hir(typed_hir)
+pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> Result<Mir, Vec<Error>> {
+    ctx.with(|| Constructor::map_typed_hir(typed_hir))
 }
 
-struct Constructor<'src> {
-    errors: Errors<'src>,
+struct Constructor {
+    errors: Errors,
 }
 
-impl<'src> Constructor<'src> {
-    pub fn map_typed_hir<'typed_hir>(
-        typed_hir: &'typed_hir TypedHir<'src>,
-    ) -> Result<Mir<'src>, Vec<Error<'src>>>
-    where
-        'src: 'typed_hir,
-    {
+impl Constructor {
+    pub fn map_typed_hir(typed_hir: &TypedHir) -> Result<Mir, Vec<Error>> {
         let mut _self = Self {
             errors: Errors::new(),
         };
@@ -212,7 +211,7 @@ impl<'src> Constructor<'src> {
             .iter()
             .map(|func| _self.map_func(func))
             .collect();
-        let mut builder = FuncBuilder::new("%main");
+        let mut builder = FuncBuilder::new(SymbolId::MAIN);
         _self.map_scope(&typed_hir.stmts, None, &mut builder);
         builder.finish_block(Branch::Return);
         let main_func = builder.build();
@@ -225,15 +224,19 @@ impl<'src> Constructor<'src> {
             .iter()
             .map(|type_def| match type_def {
                 TypeDef::Struct(r#struct) => TypeInfo::Struct {
-                    name: r#struct.name.0,
-                    field_names: r#struct.fields.iter().map(|field| field.name.0).collect(),
+                    name: r#struct.name.0.to_string(),
+                    field_names: r#struct
+                        .fields
+                        .iter()
+                        .map(|field| field.name.0.to_string())
+                        .collect(),
                 },
                 TypeDef::Enum(r#enum) => TypeInfo::Enum {
-                    name: r#enum.name.0,
+                    name: r#enum.name.0.to_string(),
                     variant_names: r#enum
                         .variants
                         .iter()
-                        .map(|variant| variant.name.0)
+                        .map(|variant| variant.name.0.to_string())
                         .collect(),
                 },
             })
@@ -246,13 +249,17 @@ impl<'src> Constructor<'src> {
         })
     }
 
-    fn map_func<'typed_hir>(&mut self, func: &'typed_hir thir::Func<'src>) -> Func<'src> {
+    fn map_func<'typed_hir>(&mut self, func: &'typed_hir thir::Func) -> Func {
+        let stmts = match &func.body {
+            thir::FuncBody::Normal(stmts) => stmts,
+            thir::FuncBody::Compiled(func) => return func.clone(),
+        };
         let mut builder = FuncBuilder::new(func.name.0);
         for param in &func.params {
             let local_id = builder.create_local();
             builder.declare(param.var_id, local_id);
         }
-        self.map_scope(&func.body, None, &mut builder);
+        self.map_scope(stmts, None, &mut builder);
         builder.finish_block(Branch::Return);
         builder.build()
     }
@@ -260,9 +267,9 @@ impl<'src> Constructor<'src> {
     /// `loop_block_ids` are the block IDs for statements to jump to on `(continue, break)`.
     fn map_scope<'typed_hir>(
         &mut self,
-        stmts: &'typed_hir [thir::Stmt<'src>],
+        stmts: &'typed_hir [thir::Stmt],
         loop_block_ids: Option<(BlockId, BlockId)>,
-        builder: &mut FuncBuilder<'src>,
+        builder: &mut FuncBuilder,
     ) {
         for stmt in stmts {
             match stmt {
@@ -463,8 +470,8 @@ impl<'src> Constructor<'src> {
 
     fn map_expr<'typed_hir>(
         &mut self,
-        expr: &'typed_hir thir::Expr<'src>,
-        builder: &mut FuncBuilder<'src>,
+        expr: &'typed_hir thir::Expr,
+        builder: &mut FuncBuilder,
     ) -> LocalId {
         match expr {
             thir::Expr::Binary(thir::Binary { op, left, right }) => {
@@ -636,9 +643,9 @@ impl<'src> Constructor<'src> {
 }
 
 // TODO: merge with Constructor
-struct FuncBuilder<'a> {
+struct FuncBuilder {
     /// Function name.
-    name: &'a str,
+    name: String,
     /// Maps [DefId]s for variable declarations to their [LocalId].
     var_to_local: HashMap<VarId, LocalId>,
     /// Counter for the number of locals in this function.
@@ -650,10 +657,10 @@ struct FuncBuilder<'a> {
     finished_blocks: Vec<(BlockId, Block)>,
 }
 
-impl<'a> FuncBuilder<'a> {
-    pub fn new(name: &'a str) -> Self {
+impl FuncBuilder {
+    pub fn new(name: SymbolId) -> Self {
         Self {
-            name,
+            name: name.to_string(),
             var_to_local: HashMap::new(),
             num_locals: 1, // Only the return value exists at the start.
             num_blocks: 1, // Only the current block exists at the start.
@@ -695,8 +702,10 @@ impl<'a> FuncBuilder<'a> {
         self.push_op(Op::Constant(value))
     }
 
-    pub fn push_string(&mut self, text: InneStr<'_>) -> LocalId {
-        self.push_op(Op::Constant(Value::new_string(text.chars())))
+    pub fn push_string(&mut self, text: StringSegment) -> LocalId {
+        self.push_op(Op::Constant(
+            text.with_chars(|chars| Value::new_string(chars)),
+        ))
     }
 
     /// Creates a new block and returns its ID, but does not enter it.
@@ -771,7 +780,7 @@ impl<'a> FuncBuilder<'a> {
         }
     }
 
-    pub fn build(mut self) -> Func<'a> {
+    pub fn build(mut self) -> Func {
         debug_assert!(self.current_block.1.is_empty());
         debug_assert!(!self.queued_blocks.contains_key(&BlockId::FINISHED));
         debug_assert!(self.queued_blocks.is_empty());
@@ -814,7 +823,7 @@ impl<'a> FuncBuilder<'a> {
 }
 
 use indentify::*;
-use parser::InneStr;
+use parser::{StringSegment, SymbolId};
 
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -883,7 +892,7 @@ impl std::fmt::Display for Value {
     }
 }
 
-impl std::fmt::Display for Mir<'_> {
+impl std::fmt::Display for Mir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // NOTE: Not sure why it doesn't work without the dyn conversion.
         let f: &mut dyn std::fmt::Write = &mut IndentWriter::new("    ", f);
@@ -898,7 +907,7 @@ impl std::fmt::Display for Mir<'_> {
     }
 }
 
-impl std::fmt::Display for Func<'_> {
+impl std::fmt::Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
             name,

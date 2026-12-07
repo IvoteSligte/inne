@@ -10,31 +10,38 @@ use super::tt;
 
 pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
     let start_instant = Instant::now();
-    let (Some(tokens), _) = inne::lex(&file.source, &file.name) else {
-        eprintln!("Semantic tokens: Failed to lex file '{}'.", file.name);
+    let mut ctx = Context::new();
+    let source_id = ctx.sources.add(file.source.clone());
+    let (Some(tokens), _) = inne::lex(&mut ctx, source_id) else {
+        eprintln!("Semantic tokens: Failed to lex file '{}'.", file.path);
         return None;
     };
     // First pass reports tokens according to tokens.
     // Using a BTreeMap instead of HashMap to ensure ordering is retained.
-    let mut semantic_tokens = BTreeMap::from_iter(tokens.iter().filter_map(|(token, span)| {
-        let token_type = match token {
-            Token::Ident(_) => tt::VARIABLE, // default for identifiers
-            Token::Int(_) | Token::Bool(_) => tt::NUMBER,
-            Token::String(_)
-            | Token::StringStart(_)
-            | Token::StringMiddle(_)
-            | Token::StringEnd(_)
-            | Token::Char(_) => tt::STRING,
-            _ if token.is_keyword() => tt::KEYWORD,
-            _ if token.is_operator() => tt::OPERATOR,
-            _ if token.is_delimiter() => tt::DELIMITER,
-            Token::Comment(_) => tt::COMMENT,
-            _ => return None,
-        };
-        Some((span.start, (*span, token_type)))
-    }));
+    let mut semantic_tokens = ctx.with(|| {
+        BTreeMap::from_iter(tokens.iter().filter_map(|(token, span)| {
+            let token_type = match token {
+                Token::Ident(ident) => match ident.as_str().chars().any(|c| c.is_uppercase()) {
+                    true => tt::TYPE,
+                    false => tt::VARIABLE,
+                }, // default for identifiers
+                Token::Int(_) | Token::Bool(_) => tt::NUMBER,
+                Token::String(_)
+                | Token::StringStart(_)
+                | Token::StringMiddle(_)
+                | Token::StringEnd(_)
+                | Token::Char(_) => tt::STRING,
+                _ if token.is_keyword() => tt::KEYWORD,
+                _ if token.is_operator() => tt::OPERATOR,
+                _ if token.is_delimiter() => tt::DELIMITER,
+                Token::Comment(_) => tt::COMMENT,
+                _ => return None,
+            };
+            Some((span.start, (*span, token_type)))
+        }))
+    });
     // Second pass overrides identifiers with their specialised types (if applicable)
-    if let (Some(parse_tree), _) = inne::parse(&tokens) {
+    if let (Some(parse_tree), _) = inne::parse(&ctx, tokens) {
         let mut r#override = Override(&mut semantic_tokens);
         for stmt in &parse_tree.stmts {
             r#override.stmt(stmt);
@@ -43,9 +50,10 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
         // TODO: Backup pass that uses token-only heuristics to determine token type.
         //       Example: `function(` makes `function` tt::FUNCTION.
 
-        eprintln!("Semantic tokens: Failed to parse file '{}'.", file.name);
+        eprintln!("Semantic tokens: Failed to parse file '{}'.", file.path);
     }
-    let data = to_semantic_tokens(&file.source, semantic_tokens.into_values()).collect::<Vec<_>>();
+    let data =
+        to_semantic_tokens(&file.source.text, semantic_tokens.into_values()).collect::<Vec<_>>();
     let end_instant = Instant::now();
     let duration = end_instant - start_instant;
     eprintln!(
@@ -56,15 +64,15 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
     Some(data)
 }
 
-struct Override<'a, 'src>(&'a mut BTreeMap<usize, (Span<'src>, u32)>);
+struct Override<'a>(&'a mut BTreeMap<usize, (Span, u32)>);
 
-impl<'src> Override<'_, 'src> {
-    fn set(&mut self, token_type: u32, span: Span<'src>) {
+impl Override<'_> {
+    fn set(&mut self, token_type: u32, span: Span) {
         debug_assert!(self.0.contains_key(&span.start));
         self.0.insert(span.start, (span, token_type));
     }
 
-    fn stmt(&mut self, stmt: &parser::Stmt<'src>) {
+    fn stmt(&mut self, stmt: &parser::Stmt) {
         match stmt {
             Stmt::Func(Func {
                 name,
@@ -173,13 +181,13 @@ impl<'src> Override<'_, 'src> {
         }
     }
 
-    fn block(&mut self, body: &Vec<Stmt<'src>>) {
+    fn block(&mut self, body: &Vec<Stmt>) {
         for stmt in body {
             self.stmt(stmt);
         }
     }
 
-    fn pattern(&mut self, pattern: &Pattern<'src>) {
+    fn pattern(&mut self, pattern: &Pattern) {
         match pattern {
             Pattern::Variant { name, payload } => {
                 self.set(tt::ENUM_MEMBER, name.1);
@@ -190,7 +198,7 @@ impl<'src> Override<'_, 'src> {
         }
     }
 
-    fn expr(&mut self, (expr, span): &SpannedExpr<'src>) {
+    fn expr(&mut self, (expr, span): &SpannedExpr) {
         match expr {
             Expr::Binary(Binary { left, op: _, right }) => {
                 self.expr(left);
@@ -212,20 +220,10 @@ impl<'src> Override<'_, 'src> {
                 self.expr(start);
                 self.expr(end);
             }
-            Expr::EmptyList(_) => self.r#type(Span::new(
-                span.start + 1,
-                span.end - 1,
-                span.filename,
-                span.source,
-            )),
+            Expr::EmptyList(_) => self.r#type(Span::new(span.start + 1, span.end - 1, span.source)),
             Expr::List(List { elements }) => elements.iter().for_each(|item| self.expr(&item)),
             Expr::EmptyMap(_) => {
-                self.r#type(Span::new(
-                    span.start + 1,
-                    span.end - 1,
-                    span.filename,
-                    span.source,
-                ));
+                self.r#type(Span::new(span.start + 1, span.end - 1, span.source));
             }
             Expr::Map(Map { pairs }) => pairs.iter().for_each(|Pair { key, value }| {
                 self.expr(key);
@@ -271,7 +269,7 @@ impl<'src> Override<'_, 'src> {
     fn r#type(&mut self, span: Span) {
         // overrides < and > as tt::DELIMITER and idents as tt::TYPE
         self.0
-            .range_mut(span.into_range())
+            .range_mut(span.range())
             .for_each(|(_, (_, token_type))| {
                 if *token_type == tt::VARIABLE {
                     // identifier
@@ -284,9 +282,9 @@ impl<'src> Override<'_, 'src> {
     }
 }
 
-fn to_semantic_tokens<'src>(
-    source: &'src str,
-    tokens: impl IntoIterator<Item = (Span<'src>, u32)>,
+fn to_semantic_tokens(
+    source: &str,
+    tokens: impl IntoIterator<Item = (Span, u32)>,
 ) -> impl Iterator<Item = SemanticToken> {
     let mut start_byte = 0usize;
     tokens.into_iter().map(move |(span, token_type)| {

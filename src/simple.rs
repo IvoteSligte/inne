@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use parser::{Ast, SpannedToken};
-
-use crate::{Error, Hir, Mir, ModuleId, TypedHir, project};
+use crate::{
+    Ast, Config, Context, Error, Hir, Mir, Package, Source, SourceId, SpannedToken, TypedHir,
+    project,
+};
 
 pub fn find_project_root() -> Option<PathBuf> {
     match project::find_root(None) {
@@ -23,8 +24,8 @@ pub fn find_project_root() -> Option<PathBuf> {
     }
 }
 
-pub fn read_modules_in_project(root_path: &Path) -> Option<(&Path, Vec<(ModuleId, String)>)> {
-    match project::read_modules(&root_path) {
+pub fn read_project(root_path: &Path) -> Option<(&Path, Vec<Source>, Option<Config>)> {
+    match project::read_project(&root_path) {
         Ok(out) => Some(out),
         Err(err) => {
             eprintln!("Internal error while reading modules: {}", err);
@@ -33,54 +34,59 @@ pub fn read_modules_in_project(root_path: &Path) -> Option<(&Path, Vec<(ModuleId
     }
 }
 
-pub fn lex_module<'src>(id: &'src ModuleId, source: &'src str) -> Option<Vec<SpannedToken<'src>>> {
-    let (maybe_tokens, errors) = crate::lex(&source, id.as_path_str());
-    eprint_errors(&errors);
+pub fn construct_tokens(ctx: &mut Context, source: SourceId) -> Option<Vec<SpannedToken>> {
+    let (maybe_tokens, errors) = crate::lex(ctx, source);
+    eprint_errors(ctx, &errors);
     maybe_tokens
 }
 
-pub fn parse_tokens<'src>(tokens: &[SpannedToken<'src>]) -> Option<Ast<'src>> {
-    let (maybe_ast, errors) = crate::parse(&tokens);
-    eprint_errors(&errors);
+pub fn construct_ast(ctx: &Context, tokens: impl IntoIterator<Item = SpannedToken>) -> Option<Ast> {
+    let (maybe_ast, errors) = crate::parse(ctx, tokens);
+    eprint_errors(ctx, &errors);
     maybe_ast
 }
 
-pub fn hir_from_asts<'ast, 'src: 'ast>(
-    asts: impl IntoIterator<Item = (&'src ModuleId, &'src str, &'ast Ast<'src>)>,
-) -> Option<Hir<'src>> {
-    match crate::hir_from_ast_modules(asts) {
+pub fn construct_hir<'ir>(
+    ctx: &Context,
+    asts: impl IntoIterator<Item = (SourceId, &'ir Ast)>,
+    dependencies: &[Package],
+) -> Option<Hir> {
+    match crate::construct_hir(ctx, asts, dependencies) {
         Ok(hir) => Some(hir),
         Err(errors) => {
-            eprint_errors(&errors);
+            eprint_errors(ctx, &errors);
             None
         }
     }
 }
 
-pub fn typed_hir_from_hir<'src>(hir: Hir<'src>) -> Option<TypedHir<'src>> {
-    match crate::typed_hir_from_hir(hir) {
+pub fn construct_typed_hir(ctx: &Context, hir: Hir) -> Option<TypedHir> {
+    match crate::construct_typed_hir(ctx, hir) {
         Ok(typed_hir) => Some(typed_hir),
         Err(errors) => {
-            eprint_errors(&errors);
+            eprint_errors(ctx, &errors);
             None
         }
     }
 }
 
-pub fn mir_from_typed_hir<'typed_hir, 'src: 'typed_hir>(
-    typed_hir: &'typed_hir TypedHir<'src>,
-) -> Option<Mir<'src>> {
-    match crate::mir_from_typed_hir(typed_hir) {
+pub fn construct_mir<'typed_hir, 'src: 'typed_hir>(
+    ctx: &Context,
+    typed_hir: &'typed_hir TypedHir,
+) -> Option<Mir> {
+    match crate::construct_mir(ctx, typed_hir) {
         Ok(mir) => Some(mir),
         Err(errors) => {
-            eprint_errors(&errors);
+            eprint_errors(ctx, &errors);
             None
         }
     }
 }
 
-pub fn eprint_errors(errors: &[Error<'_>]) {
-    for error in errors {
-        error.eprint();
-    }
+pub fn eprint_errors(ctx: &Context, errors: &[Error]) {
+    ctx.with(|| {
+        for error in errors {
+            error.eprint();
+        }
+    })
 }
