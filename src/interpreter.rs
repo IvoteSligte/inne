@@ -148,7 +148,7 @@ impl<'ir> Interpreter<'ir> {
                 Value::Bool(bool) => Value::Bool(!bool).into(),
                 _ => unreachable!(),
             },
-            Op::Constant(value) => value.clone().into(),
+            Op::Constant(value) => Value::from(value.clone()).into(),
             Op::Call { func_id, args } => {
                 // Push stack frame.
                 let func = &self.funcs[func_id.get()];

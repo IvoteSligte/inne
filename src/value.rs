@@ -44,6 +44,40 @@ impl Value {
     }
 }
 
+impl From<Constant> for Value {
+    fn from(value: Constant) -> Self {
+        match value {
+            Constant::Nothing => Self::Nothing,
+            Constant::Int(int) => Self::Int(int),
+            Constant::Bool(bool) => Self::Bool(bool),
+            Constant::Char(char) => Self::Char(char),
+            Constant::List {
+                elements,
+                is_string,
+            } => Self::new_list(elements.into_iter().map(Self::from), is_string),
+            Constant::Map(items) => Self::new_map(
+                items
+                    .into_iter()
+                    .map(|(key, value)| (Self::from(key), Self::from(value))),
+            ),
+            Constant::Range { start, end } => Self::Range { start, end },
+            Constant::Struct { type_id, fields } => Self::new_struct(Struct {
+                type_id,
+                fields: fields.into_iter().map(Self::from).collect(),
+            }),
+            Constant::Enum {
+                type_id,
+                variant_index,
+                payload,
+            } => Self::new_enum(Enum {
+                type_id,
+                variant_index,
+                payload: payload.map(|payload| Self::from(*payload)),
+            }),
+        }
+    }
+}
+
 type Ptr<T> = Rc<RefCell<T>>;
 
 pub type List = Vec<Value>;
@@ -130,4 +164,31 @@ impl Ord for MapIter {
 
 pub fn create_pointer<T>(value: T) -> Ptr<T> {
     Rc::new(RefCell::new(value))
+}
+
+// Necessary to make Mir Send + Sync because Value is neither (due to Rc).
+#[derive(Debug, Clone)]
+pub enum Constant {
+    Nothing,
+    Int(Int),
+    Bool(bool),
+    Char(char),
+    List {
+        elements: Vec<Self>,
+        is_string: bool,
+    },
+    Map(Vec<(Self, Self)>),
+    Range {
+        start: Int,
+        end: Int,
+    },
+    Struct {
+        type_id: TypeId,
+        fields: Vec<Self>,
+    },
+    Enum {
+        type_id: TypeId,
+        variant_index: usize,
+        payload: Option<Box<Self>>,
+    },
 }

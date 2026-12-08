@@ -21,10 +21,12 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
     let mut semantic_tokens = ctx.with(|| {
         BTreeMap::from_iter(tokens.iter().filter_map(|(token, span)| {
             let token_type = match token {
-                Token::Ident(ident) => match ident.as_str().chars().any(|c| c.is_uppercase()) {
-                    true => tt::TYPE,
-                    false => tt::VARIABLE,
-                }, // default for identifiers
+                Token::Ident(ident) => {
+                    match ident.with(|str| str.chars().any(char::is_uppercase)) {
+                        true => tt::TYPE,
+                        false => tt::VARIABLE,
+                    }
+                } // default for identifiers
                 Token::Int(_) | Token::Bool(_) => tt::NUMBER,
                 Token::String(_)
                 | Token::StringStart(_)

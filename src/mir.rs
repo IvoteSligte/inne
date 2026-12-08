@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
-pub use crate::typed_hir::{FuncId, Struct, TypeId, VarId, VarInfo};
 use crate::{
-    Context, Error, Errors, TypedHir, Value, hir::TypeDef, typed_hir as thir,
-    util::write_comma_separated,
+    Context, Error, Errors, TypedHir, hir::TypeDef, typed_hir as thir, util::write_comma_separated,
+};
+
+pub use crate::{
+    typed_hir::{FuncId, Struct, TypeId, VarId, VarInfo},
+    value::Constant,
 };
 
 // TODO: reachability analysis
@@ -116,7 +119,7 @@ pub enum Op {
     Or(Binary),
     Neg(LocalId),
     Not(LocalId),
-    Constant(Value),
+    Constant(Constant),
     Call {
         func_id: FuncId,
         args: Vec<LocalId>,
@@ -391,7 +394,7 @@ impl Constructor {
                     let next_block_id = builder.create_block();
                     builder.jump_to(next_block_id);
                     // Next block
-                    let var_id = builder.push_constant(Value::Nothing);
+                    let var_id = builder.push_constant(Constant::Nothing);
                     builder.declare(*loop_var_id, var_id);
                     let cond_id = builder.push_op(Op::Next {
                         target: var_id,
@@ -543,10 +546,10 @@ impl Constructor {
                 let local_id = builder.get_local(*var_id);
                 builder.push_op(Op::PointToLocal(local_id))
             }
-            thir::Expr::Int(int) => builder.push_constant(Value::Int(*int)),
-            thir::Expr::Bool(bool) => builder.push_constant(Value::Bool(*bool)),
+            thir::Expr::Int(int) => builder.push_constant(Constant::Int(*int)),
+            thir::Expr::Bool(bool) => builder.push_constant(Constant::Bool(*bool)),
             thir::Expr::String(string) => builder.push_string(*string),
-            thir::Expr::Char(char) => builder.push_constant(Value::Char(*char)),
+            thir::Expr::Char(char) => builder.push_constant(Constant::Char(*char)),
             thir::Expr::Range(thir::Range { start, end }) => {
                 let start = self.map_expr(&start.0, builder);
                 let end = self.map_expr(&end.0, builder);
@@ -698,14 +701,15 @@ impl FuncBuilder {
         local_id
     }
 
-    pub fn push_constant(&mut self, value: Value) -> LocalId {
+    pub fn push_constant(&mut self, value: Constant) -> LocalId {
         self.push_op(Op::Constant(value))
     }
 
     pub fn push_string(&mut self, text: StringSegment) -> LocalId {
-        self.push_op(Op::Constant(
-            text.with_chars(|chars| Value::new_string(chars)),
-        ))
+        self.push_op(Op::Constant(text.with_chars(|chars| Constant::List {
+            elements: chars.map(Constant::Char).collect(),
+            is_string: true,
+        })))
     }
 
     /// Creates a new block and returns its ID, but does not enter it.
@@ -825,20 +829,23 @@ impl FuncBuilder {
 use indentify::*;
 use parser::{StringSegment, SymbolId};
 
-impl std::fmt::Display for Value {
+impl std::fmt::Display for Constant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Value::Nothing => f.write_str("Nothing"),
-            Value::Int(int) => write!(f, "{int}"),
-            Value::Bool(bool) => write!(f, "{bool}"),
-            Value::Char(char) => write!(f, "{char:?}"),
-            Value::List { ptr, is_string } => {
+            Constant::Nothing => f.write_str("Nothing"),
+            Constant::Int(int) => write!(f, "{int}"),
+            Constant::Bool(bool) => write!(f, "{bool}"),
+            Constant::Char(char) => write!(f, "{char:?}"),
+            Constant::List {
+                elements,
+                is_string,
+            } => {
                 if *is_string {
                     f.write_str("\"")?;
-                    ptr.borrow()
+                    elements
                         .iter()
                         .map(|value| {
-                            let Value::Char(char) = value else {
+                            let Constant::Char(char) = value else {
                                 unreachable!()
                             };
                             write!(f, "{char}")
@@ -847,14 +854,13 @@ impl std::fmt::Display for Value {
                     f.write_str("\"")
                 } else {
                     f.write_str("[")?;
-                    write_comma_separated(f, ptr.borrow().iter())?;
+                    write_comma_separated(f, elements)?;
                     f.write_str("]")
                 }
             }
-            Value::Map(ptr) => {
-                let map = ptr.borrow();
+            Constant::Map(pairs) => {
                 f.write_str("{")?;
-                for (i, pair) in map.iter().enumerate() {
+                for (i, pair) in pairs.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
@@ -864,12 +870,11 @@ impl std::fmt::Display for Value {
                 }
                 f.write_str("}")
             }
-            Value::Range { start, end } => write!(f, "{start}..{end}"),
-            Value::Struct(ptr) => {
-                let r#struct = ptr.borrow();
-                write!(f, "_{}", r#struct.type_id.get())?;
+            Constant::Range { start, end } => write!(f, "{start}..{end}"),
+            Constant::Struct { type_id, fields } => {
+                write!(f, "_{}", type_id.get())?;
                 f.write_str("{")?;
-                for (i, value) in r#struct.fields.iter().enumerate() {
+                for (i, value) in fields.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
@@ -877,11 +882,14 @@ impl std::fmt::Display for Value {
                 }
                 f.write_str("}")
             }
-            Value::Enum(ptr) => {
-                let r#enum = ptr.borrow();
-                write!(f, "_{}::", r#enum.type_id.get())?;
-                write!(f, "{}", r#enum.variant_index)?;
-                if let Some(payload) = r#enum.payload.as_ref() {
+            Constant::Enum {
+                type_id,
+                variant_index,
+                payload,
+            } => {
+                write!(f, "_{}::", type_id.get())?;
+                write!(f, "{}", variant_index)?;
+                if let Some(payload) = payload.as_ref() {
                     f.write_str("(")?;
                     payload.fmt(f)?;
                     f.write_str(")")?;
