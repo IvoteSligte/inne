@@ -1,13 +1,13 @@
 use crate::{Span, Spanned, StringSegment, SymbolId, util::write_comma_separated};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Ast {
     pub stmts: Vec<Stmt>,
 }
 
 pub type Name = Spanned<SymbolId>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Import(Import),
     Func(Func),
@@ -37,12 +37,12 @@ pub struct Type {
 
 pub type SpannedType = Spanned<Type>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Import {
     pub path: Spanned<Vec<Name>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Func {
     pub name: Name,
     pub generics: Vec<Name>,
@@ -51,46 +51,46 @@ pub struct Func {
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Param {
     pub name: Name,
     pub reference: Option<Span>,
     pub r#type: SpannedType,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Struct {
     pub name: Name,
     pub generics: Vec<Name>,
     pub fields: Vec<Field>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Field {
     pub name: Name,
     pub r#type: SpannedType,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Enum {
     pub name: Name,
     pub generics: Vec<Name>,
     pub variants: Vec<Variant>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Variant {
     pub name: Name,
     pub payload: Option<SpannedType>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VarDecl {
     pub name: Name,
     pub value: SpannedExpr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     Binary(Binary),
     Unary(Unary),
@@ -114,7 +114,7 @@ pub enum Expr {
 
 pub type SpannedExpr = Spanned<Expr>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Binary {
     pub op: Spanned<BinaryOp>,
     pub left: Box<SpannedExpr>,
@@ -139,7 +139,7 @@ pub enum BinaryOp {
     // TODO: make Range a binary operator
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Unary {
     pub op: Spanned<UnaryOp>,
     pub expr: Box<SpannedExpr>,
@@ -151,83 +151,83 @@ pub enum UnaryOp {
     Not,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Call {
     pub name: Name,
     pub args: Vec<SpannedExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EmptyList {
     pub element_type: SpannedType,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct List {
     pub elements: Vec<SpannedExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EmptyMap {
     pub key_type: SpannedType,
     pub value_type: SpannedType,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Map {
     pub pairs: Vec<Pair>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Pair {
     pub key: SpannedExpr,
     pub value: SpannedExpr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StructLiteral {
     pub name: Name,
     pub fields: Vec<FieldLiteral>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FieldLiteral {
     pub name: Name,
     pub value: SpannedExpr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VariantLiteral {
     pub enum_name: Name,
     pub name: Name,
     pub payload: Option<Box<SpannedExpr>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Member {
     pub expr: Box<SpannedExpr>,
     pub member: Name,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Index {
     pub expr: Box<SpannedExpr>,
     pub index: Box<SpannedExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Range {
     pub start: Box<SpannedExpr>,
     pub end: Box<SpannedExpr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FormatString {
     pub segments: Vec<(Spanned<StringSegment>, SpannedExpr)>,
     pub end_text: Spanned<StringSegment>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Assign {
     pub op: Spanned<AssignOp>,
     pub target: SpannedExpr,
@@ -244,7 +244,7 @@ pub enum AssignOp {
     Mod,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct If {
     pub cond: SpannedExpr,
     pub then: Block,
@@ -252,37 +252,37 @@ pub struct If {
     pub r#else: Option<Block>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Match {
     pub expr: SpannedExpr,
     pub arms: Vec<MatchArm>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Pattern {
     Variant { name: Name, payload: Option<Name> },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct For {
     pub var: Name,
     pub iter: SpannedExpr,
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct While {
     pub cond: SpannedExpr,
     pub body: Block,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Loop {
     pub body: Block,
 }

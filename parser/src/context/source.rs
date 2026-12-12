@@ -52,6 +52,7 @@ impl std::ops::Index<SourceId> for Sources {
 
 #[derive(Clone)]
 pub struct Source {
+    /// File-system path to the file.
     pub path: String,
     pub text: String,
 }

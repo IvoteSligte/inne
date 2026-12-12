@@ -12,6 +12,7 @@ use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_co
 
 /// Type-checked high-level intermediate representation.
 /// Contains type annotations for all function and variable definitions.
+#[derive(Clone)]
 pub struct TypedHir {
     /// Essentially `HashMap<VarId, VarInfo>`, but all [DefId]`s are consecutive.
     pub vars: Vec<VarInfo>,
@@ -20,7 +21,7 @@ pub struct TypedHir {
     pub stmts: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VarInfo {
     pub name: Name,
     pub r#type: Type,

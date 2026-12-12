@@ -22,7 +22,7 @@ pub use parser::{
     SpannedToken, StringSegment, SymbolId, Symbols, Token, ast,
 };
 pub use path::*;
-pub use project::*;
+pub use project::{CompilationStage, CompilationState, CompilationStateConfig, Config, Project};
 pub use typed_hir::{TypedHir, construct_typed_hir};
 pub use value::Value;
 

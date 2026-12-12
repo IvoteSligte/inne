@@ -42,6 +42,7 @@ impl FuncId {
     pub const REMOVE_AT: Self = Self(usize::MAX - 6);
 }
 
+#[derive(Clone)]
 pub struct Hir {
     // vars, funcs, and types should be ordered by their IDs (VarId, FuncId, TypeId)
     //
@@ -52,6 +53,7 @@ pub struct Hir {
     pub stmts: Vec<Stmt>,
 }
 
+#[derive(Clone)]
 pub enum Stmt {
     VarDecl(VarDecl),
     Expr(SpannedExpr),
@@ -68,6 +70,7 @@ pub enum Stmt {
 
 pub type Block = Vec<Stmt>;
 
+#[derive(Clone)]
 pub struct Func {
     pub id: FuncId,
     pub source_id: SourceId,
@@ -78,6 +81,7 @@ pub struct Func {
     pub body: FuncBody,
 }
 
+#[derive(Clone)]
 pub enum FuncBody {
     Normal(Block),
     Compiled(mir::Func),
@@ -125,6 +129,7 @@ impl Func {
     }
 }
 
+#[derive(Clone)]
 pub struct FuncSignature<'hir> {
     pub name: Name,
     pub generics: &'hir [Name],
@@ -291,12 +296,14 @@ impl Type {
     }
 }
 
+#[derive(Clone)]
 pub struct VarDecl {
     pub var_id: VarId,
     pub name: Name,
     pub value: SpannedExpr,
 }
 
+#[derive(Clone)]
 pub enum Expr {
     Binary(Binary),
     Unary(Unary),
@@ -333,40 +340,48 @@ impl Expr {
 
 pub type SpannedExpr = Spanned<Expr>;
 
+#[derive(Clone)]
 pub struct Binary {
     pub op: Spanned<BinaryOp>,
     pub left: Box<SpannedExpr>,
     pub right: Box<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct Unary {
     pub op: Spanned<UnaryOp>,
     pub expr: Box<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct Call {
     pub name: Name,
     pub func_id: FuncId,
     pub args: Vec<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct EmptyList {
     pub element_type: Spanned<Type>,
 }
 
+#[derive(Clone)]
 pub struct List {
     pub elements: Vec<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct EmptyMap {
     pub key_type: Spanned<Type>,
     pub value_type: Spanned<Type>,
 }
 
+#[derive(Clone)]
 pub struct Map {
     pub pairs: Vec<Pair>,
 }
 
+#[derive(Clone)]
 pub struct StructLiteral {
     pub type_id: TypeId,
     pub name: Name,
@@ -374,11 +389,13 @@ pub struct StructLiteral {
     pub fields: Vec<FieldLiteral>,
 }
 
+#[derive(Clone)]
 pub struct FieldLiteral {
     pub name: Name,
     pub value: SpannedExpr,
 }
 
+#[derive(Clone)]
 pub struct VariantLiteral {
     pub type_id: TypeId,
     pub variant_index: usize,
@@ -387,16 +404,19 @@ pub struct VariantLiteral {
     pub payload: Option<Box<SpannedExpr>>,
 }
 
+#[derive(Clone)]
 pub struct Pair {
     pub key: SpannedExpr,
     pub value: SpannedExpr,
 }
 
+#[derive(Clone)]
 pub struct Index {
     pub expr: Box<SpannedExpr>,
     pub index: Box<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct Member {
     /// Set in Typed-HIR stage.
     pub type_id: TypeId,
@@ -407,22 +427,26 @@ pub struct Member {
     pub member: Name,
 }
 
+#[derive(Clone)]
 pub struct Range {
     pub start: Box<SpannedExpr>,
     pub end: Box<SpannedExpr>,
 }
 
+#[derive(Clone)]
 pub struct FormatString {
     pub segments: Vec<(Spanned<StringSegment>, SpannedExpr)>,
     pub end_text: Spanned<StringSegment>,
 }
 
+#[derive(Clone)]
 pub struct Assign {
     pub op: Spanned<AssignOp>,
     pub target: SpannedExpr,
     pub value: SpannedExpr,
 }
 
+#[derive(Clone)]
 pub struct If {
     /// Conditions and associated blocks to be evaluated in order.
     /// Originally an if-else chain.
@@ -430,21 +454,25 @@ pub struct If {
     pub r#else: Option<Block>,
 }
 
+#[derive(Clone)]
 pub struct Choice {
     pub cond: SpannedExpr,
     pub then: Block,
 }
 
+#[derive(Clone)]
 pub struct Match {
     pub expr: SpannedExpr,
     pub arms: Vec<MatchArm>,
 }
 
+#[derive(Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
     pub body: Block,
 }
 
+#[derive(Clone)]
 pub enum Pattern {
     Variant {
         variant_index: usize,
@@ -453,6 +481,7 @@ pub enum Pattern {
     },
 }
 
+#[derive(Clone)]
 pub struct For {
     /// ID of the for-loop iteration variable.
     pub var_id: VarId,
@@ -461,11 +490,13 @@ pub struct For {
     pub body: Block,
 }
 
+#[derive(Clone)]
 pub struct While {
     pub cond: SpannedExpr,
     pub body: Block,
 }
 
+#[derive(Clone)]
 pub struct Loop {
     pub body: Block,
 }

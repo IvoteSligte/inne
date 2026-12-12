@@ -3,42 +3,20 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use inne::{Context, Error, Hir, Package, Source};
+use inne::{Context, Error, Source};
 use tower_lsp_server::ls_types::*;
 
 pub struct Project {
+    pub path: PathBuf,
     pub files: Vec<File>,
-    pub dependencies: Vec<Package>,
 }
 
 impl Project {
     /// Returns `None` on error.
-    pub fn new(root_path: &Path) -> Option<Self> {
-        let project = match inne::read_project(&root_path) {
-            Ok(out) => out,
-            Err(err) => {
-                eprintln!("Failed to read project modules: {}", err);
-                return None;
-            }
-        };
-        let dependencies = project
-            .config
-            .as_ref()
-            .map(inne::load_dependencies)
-            .unwrap_or(Vec::new());
+    pub fn new(path: PathBuf) -> Option<Self> {
         Some(Self {
-            files: project
-                .modules
-                .into_iter()
-                .map(|source| {
-                    // NOTE: unwrap can theoretically fail if the file was removed since the last check
-                    let path = project.path.join(&source.path);
-                    let uri = Uri::from_file_path(path)
-                        .unwrap_or_else(|| panic!("The file at '{}' does not exist", source.path));
-                    File::new(&uri, source, None)
-                })
-                .collect::<Vec<_>>(),
-            dependencies,
+            path,
+            files: Vec::new(),
         })
     }
 
@@ -52,58 +30,43 @@ impl Project {
     }
 
     pub fn analyze(&self) -> (Context, Vec<Error>) {
-        let mut all_errors = Vec::new();
-        let (ctx, maybe_hir, errors) = self.compile_to_hir();
-        all_errors.extend(errors);
-        let Some(hir) = maybe_hir else {
-            return (ctx, all_errors);
-        };
-        eprintln!("Converting HIR to Typed HIR");
-        let _typed_hir = match inne::construct_typed_hir(&ctx, hir) {
-            Ok(typed_hir) => typed_hir,
-            Err(errors) => {
-                all_errors.extend(errors);
-                return (ctx, all_errors);
+        let (ctx, maybe_state) = self.compile_to_state(inne::CompilationStateConfig::check());
+        let errors = match maybe_state {
+            Some(state) => {
+                eprintln!("Analyzing project yielded {} errors", state.errors.len());
+                state.errors
+            }
+            None => {
+                eprintln!("Failed to analyze project. Fatal pre-compilation errors encountered");
+                Vec::new()
             }
         };
-        eprintln!("Analyzing project yielded {} errors", all_errors.len());
-        // NOTE: THIR -> MIR currently does not produce diagnostics, so it is skipped
-        (ctx, all_errors)
+        (ctx, errors)
     }
 
-    pub fn compile_to_hir(&self) -> (Context, Option<Hir>, Vec<Error>) {
+    pub fn compile_to_state(
+        &self,
+        config: inne::CompilationStateConfig,
+    ) -> (Context, Option<inne::CompilationState>) {
+        let sources = self.files.iter().map(|file| inne::Source {
+            path: file.path.clone(),
+            text: file.text.clone(),
+        });
         let mut ctx = Context::new();
-        let mut all_errors = Vec::new();
-        let mut asts = Vec::new();
-        for file in &self.files {
-            eprintln!("Lexing file '{}'", file.path);
-            let source_id = ctx.sources.add(file.source.clone());
-            let (maybe_tokens, errors) = inne::lex(&mut ctx, source_id);
-            all_errors.extend(errors);
-            let Some(tokens) = maybe_tokens else {
-                continue;
+        macro_rules! r#try {
+            ($expr:expr) => {
+                match $expr {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        eprintln!("Compilation error: {err}");
+                        return (ctx, None);
+                    }
+                }
             };
-            eprintln!("Parsing file '{}'", file.path);
-            let (maybe_ast, errors) = inne::parse(&ctx, tokens);
-            all_errors.extend(errors);
-            let Some(ast) = maybe_ast else {
-                continue;
-            };
-            asts.push((source_id, ast));
         }
-        if !all_errors.is_empty() {
-            return (ctx, None, all_errors);
-        }
-        eprintln!("Converting ASTs to HIR");
-        let asts = asts.iter().map(|(source_id, ast)| (*source_id, ast));
-        let hir = match inne::construct_hir(&ctx, asts, &self.dependencies) {
-            Ok(hir) => hir,
-            Err(errors) => {
-                all_errors.extend(errors);
-                return (ctx, None, all_errors);
-            }
-        };
-        (ctx, Some(hir), all_errors)
+        let project = r#try!(inne::Project::new_with_sources(&self.path, sources));
+        let state = r#try!(project.compile_to_state(&mut ctx, config));
+        (ctx, Some(state))
     }
 }
 

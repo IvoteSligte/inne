@@ -177,7 +177,7 @@ impl LanguageServer for Backend {
                 return;
             }
         }
-        if let Some(mut project) = Project::new(&root_path) {
+        if let Some(mut project) = Project::new(root_path.clone()) {
             match project.files.iter_mut().find(|file| file.uri == uri) {
                 Some(file) => {
                     file.source.text = text;
@@ -416,13 +416,16 @@ impl LanguageServer for Backend {
             // Valid, but currently only identifiers and keywords are highlighted.
             _ => return Ok(None),
         }
-        let (_ctx, Some(hir), _) = project.compile_to_hir() else {
+        let (_ctx, Some(state)) =
+            project.compile_to_state(inne::CompilationStateConfig::only_hir())
+        else {
             eprintln!(
                 "Document highlight: Failed to compile file '{}' to HIR",
                 file.source.path
             );
             return Ok(Some(highlights));
         };
+        let hir = state.hir.unwrap();
         let ids = search::extract_idents(&hir);
         if let Some((_, id, _)) = ids.iter().find(|(id_span, _, _)| *id_span == span) {
             for (other_span, other_id, _) in &ids {
@@ -457,7 +460,8 @@ impl LanguageServer for Backend {
             // TODO: error
             return Ok(None);
         };
-        let (ctx, Some(hir), _) = project.compile_to_hir() else {
+        let (ctx, Some(state)) = project.compile_to_state(inne::CompilationStateConfig::only_hir())
+        else {
             eprintln!(
                 "References: Failed to compile file '{}' to HIR",
                 file.source.path
@@ -465,6 +469,7 @@ impl LanguageServer for Backend {
             // TODO: error
             return Ok(None);
         };
+        let hir = state.hir.unwrap();
         let target_source_id = ctx.sources.find(&file.source.path).unwrap();
         let idents = search::extract_idents(&hir);
         let Some(&(_, ident_under_cursor, _)) = idents.iter().find(|(ident_span, _, _)| {
