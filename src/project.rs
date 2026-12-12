@@ -164,7 +164,7 @@ pub fn compile_dependencies(
     let mut all_errors = Vec::new();
     for dependency in &config.dependencies {
         let (maybe_package, errors) =
-            compile_git_dependency(ctx, &dependency.name, &dependency.git_url)?;
+            compile_git_dependency(ctx, &dependency.git_url, &dependency.name)?;
         if let Some(package) = maybe_package {
             packages.push(package);
         }
@@ -189,8 +189,12 @@ pub fn compile_git_dependency(
 
 pub fn read_git_project(git_url: &str, name: &str) -> io::Result<Option<Project>> {
     let dir = tempfile::TempDir::with_prefix("inne-")?;
-    let _repository = git2::Repository::clone(git_url, &dir)
-        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+    let _repository = git2::Repository::clone(git_url, &dir).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::Other,
+            format!("Failed to clone Git from URL '{git_url}': {err}"),
+        )
+    })?;
     let mut project = None;
     for_each_project_in_folder(dir, |folder| -> io::Result<()> {
         let config = read_config_in_folder(&folder)?;

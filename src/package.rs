@@ -99,46 +99,16 @@ impl Package {
             vars.push(name);
             id
         };
+        let map_source = |id: SourceId| match id == SourceId::DEFAULT {
+            true => SourceId::DEFAULT,
+            false => source_map[id.get()],
+        };
         let map_name = |name: &typed_hir::Name| {
             let (symbol_id, mut span) = *name;
             let symbol_id = symbol_map[symbol_id.get()];
-            span.source = source_map[span.source.get()];
+            span.source = map_source(span.source);
             (symbol_id, span)
         };
-        for (
-            FuncSignature {
-                source_id,
-                name,
-                generics,
-                params,
-                return_type,
-            },
-            mir_func,
-        ) in std::iter::zip(&self.func_signatures, &self.mir.funcs)
-        {
-            funcs.push(hir::Func {
-                id: hir::FuncId(funcs.len()),
-                source_id: source_map[source_id.get()],
-                name: map_name(name),
-                generics: generics.iter().map(|name| map_name(name)).collect(),
-                params: params
-                    .iter()
-                    .map(
-                        |typed_hir::Param {
-                             var_id: _,
-                             name,
-                             r#type,
-                         }| hir::Param {
-                            var_id: add_var(*name),
-                            name: map_name(name),
-                            r#type: r#type.clone(),
-                        },
-                    )
-                    .collect(),
-                return_type: return_type.clone(),
-                body: hir::FuncBody::Compiled(mir_func.clone()),
-            });
-        }
         fn map_type(r#type: &mut hir::Type, offset: usize) {
             match r#type {
                 hir::Type::Ref(r#type) => map_type(r#type, offset),
@@ -158,10 +128,45 @@ impl Package {
         }
         let type_id_offset = types.len();
         let map_type = |r#type: &Spanned<typed_hir::Type>| {
-            let mut r#type = r#type.clone();
-            map_type(&mut r#type.0, type_id_offset);
-            r#type
+            let (mut r#type, mut span) = r#type.clone();
+            map_type(&mut r#type, type_id_offset);
+            span.source = map_source(span.source);
+            (r#type, span)
         };
+        for (
+            FuncSignature {
+                source_id,
+                name,
+                generics,
+                params,
+                return_type,
+            },
+            mir_func,
+        ) in std::iter::zip(&self.func_signatures, &self.mir.funcs)
+        {
+            funcs.push(hir::Func {
+                id: hir::FuncId(funcs.len()),
+                source_id: map_source(*source_id),
+                name: map_name(name),
+                generics: generics.iter().map(map_name).collect(),
+                params: params
+                    .iter()
+                    .map(
+                        |typed_hir::Param {
+                             var_id: _,
+                             name,
+                             r#type,
+                         }| hir::Param {
+                            var_id: add_var(*name),
+                            name: map_name(name),
+                            r#type: map_type(r#type),
+                        },
+                    )
+                    .collect(),
+                return_type: return_type.as_ref().map(map_type),
+                body: hir::FuncBody::Compiled(mir_func.clone()),
+            });
+        }
         for type_def in &self.types {
             types.push(match type_def {
                 typed_hir::TypeDef::Struct(typed_hir::Struct {
@@ -172,7 +177,7 @@ impl Package {
                     fields,
                 }) => hir::TypeDef::Struct(hir::Struct {
                     type_id: hir::TypeId(types.len()),
-                    source_id: source_map[source_id.get()],
+                    source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
                     fields: fields
@@ -191,13 +196,13 @@ impl Package {
                     variants,
                 }) => hir::TypeDef::Enum(hir::Enum {
                     type_id: hir::TypeId(types.len()),
-                    source_id: source_map[source_id.get()],
+                    source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
                     variants: variants
                         .iter()
                         .map(|typed_hir::Variant { name, payload }| hir::Variant {
-                            name: *name,
+                            name: map_name(name),
                             payload: payload.as_ref().map(map_type),
                         })
                         .collect(),
