@@ -96,6 +96,7 @@ impl SymbolId {
     ///
     /// Requires an active context.
     /// Use [Context::with](crate::Context::with) to activate one.
+    #[track_caller]
     pub fn with<Ret>(&self, f: impl FnOnce(&str) -> Ret) -> Ret {
         debug_assert!(
             CONTEXT.is_set(),
@@ -107,6 +108,7 @@ impl SymbolId {
         })
     }
 
+    #[track_caller]
     pub fn to_string(&self) -> String {
         debug_assert!(
             CONTEXT.is_set(),
@@ -115,6 +117,7 @@ impl SymbolId {
         self.with(str::to_string)
     }
 
+    #[track_caller]
     pub fn with_iter<Ret, I>(iter: I, f: impl FnOnce(SymbolStrIter<'_, I>) -> Ret) -> Ret
     where
         I: Iterator<Item = Self>,

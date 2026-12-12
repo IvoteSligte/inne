@@ -74,13 +74,13 @@ pub fn func_find(func: &Func, f: &mut impl FnMut(Span, Id, bool)) {
 pub fn type_def_find(type_def: &TypeDef, f: &mut impl FnMut(Span, Id, bool)) {
     match type_def {
         TypeDef::Struct(Struct {
-            type_id,
+            id,
             source_id: _,
             name,
             generics,
             fields,
         }) => {
-            f(name.1, Id::TypeDef(*type_id), true);
+            f(name.1, Id::TypeDef(*id), true);
             generics_find(generics, f);
             fields
                 .iter()
@@ -91,13 +91,13 @@ pub fn type_def_find(type_def: &TypeDef, f: &mut impl FnMut(Span, Id, bool)) {
                 });
         }
         TypeDef::Enum(Enum {
-            type_id,
+            id,
             source_id: _,
             name,
             generics,
             variants,
         }) => {
-            f(name.1, Id::TypeDef(*type_id), true);
+            f(name.1, Id::TypeDef(*id), true);
             generics_find(generics, f);
             variants
                 .iter()

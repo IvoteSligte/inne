@@ -68,6 +68,7 @@ impl SourceId {
 
     /// Requires an active context.
     /// Use [Context::with](crate::Context::with) to activate one.
+    #[track_caller]
     pub fn with<Ret>(&self, f: impl FnOnce(&Source) -> Ret) -> Ret {
         debug_assert_ne!(*self, Self::DEFAULT);
         debug_assert!(

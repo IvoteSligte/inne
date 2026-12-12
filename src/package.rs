@@ -1,4 +1,4 @@
-use crate::{Context, Mir, SourceId, Spanned, Symbols, TypedHir, hir, typed_hir};
+use crate::{Context, Mir, Source, SourceId, Spanned, Symbols, TypedHir, hir, typed_hir};
 
 // FIXME: this does not take into account module structure
 
@@ -8,6 +8,7 @@ pub struct Package {
     pub mir: Mir,
     pub func_signatures: Vec<FuncSignature>,
     pub types: Vec<typed_hir::TypeDef>,
+    pub modules: Vec<Module>,
 }
 
 impl Package {
@@ -15,11 +16,29 @@ impl Package {
     // but since the Hir is consumed when creating TypedHir,
     // taking TypedHir here is more convenient in a normal compilation pipeline.
     pub fn new(ctx: &Context, name: String, mir: Mir, typed_hir: &TypedHir) -> Self {
-        // TODO: clone ctx, keeping only the symbols that are actually used
-
         let sources = ctx.sources.clone();
         let mut symbols = Symbols::new();
+        let mut modules = sources
+            .iter()
+            .map(|(source_id, _)| Module {
+                source_id,
+                func_map: hir::FuncMap::new(),
+                type_map: hir::TypeMap::new(),
+            })
+            .collect::<Vec<_>>();
 
+        for func in &typed_hir.funcs {
+            debug_assert_ne!(func.source_id, SourceId::DEFAULT);
+            modules[func.source_id.get()]
+                .func_map
+                .insert(func.name.0, (func.id, func.name.1));
+        }
+        for r#type in &typed_hir.types {
+            debug_assert_ne!(r#type.source_id(), SourceId::DEFAULT);
+            modules[r#type.source_id().get()]
+                .type_map
+                .insert(r#type.name().0, (r#type.id(), r#type.name().1));
+        }
         ctx.with(|| {
             debug_assert_eq!(mir.funcs.len(), typed_hir.funcs.len());
 
@@ -67,6 +86,7 @@ impl Package {
                 mir,
                 func_signatures,
                 types: typed_hir.types.clone(),
+                modules,
             }
         })
     }
@@ -74,6 +94,7 @@ impl Package {
     pub fn append_to_hir(
         &self,
         ctx: &mut Context,
+        modules: &mut Vec<hir::Module>,
         vars: &mut Vec<hir::Name>,
         funcs: &mut Vec<hir::Func>,
         types: &mut Vec<hir::TypeDef>,
@@ -88,25 +109,48 @@ impl Package {
             .ctx
             .sources
             .iter()
-            .map(|(_, source)| match ctx.sources.find(&source.path) {
-                Some(source_id) => source_id,
-                None => ctx.sources.add(source.clone()),
+            .map(|(_, source)| {
+                // FIXME: this can coincide with an existing submodule's path
+                //        maybe differentiating between sources should be done with absolute paths?
+                //        alternatively, packages could use a special prefix like '/',
+                //        although that does not resolve conflicts between packages with the same name
+                let path = format!("{}/{}", self.name, source.path);
+                match ctx.sources.find(&path) {
+                    Some(source_id) => source_id,
+                    None => ctx.sources.add(Source {
+                        path,
+                        text: source.text.clone(),
+                    }),
+                }
             })
             .collect::<Vec<_>>();
-
+        let map_source = |id: SourceId| {
+            debug_assert_ne!(id, SourceId::DEFAULT);
+            source_map[id.get()]
+        };
+        ctx.with(|| {
+            for Module {
+                source_id,
+                func_map,
+                type_map,
+            } in &self.modules
+            {
+                modules.push(hir::Module::new_dependency(
+                    map_source(*source_id),
+                    func_map.clone(),
+                    type_map.clone(),
+                ));
+            }
+        });
         let mut add_var = |name| {
             let id = hir::VarId(vars.len());
             vars.push(name);
             id
         };
-        let map_source = |id: SourceId| match id == SourceId::DEFAULT {
-            true => SourceId::DEFAULT,
-            false => source_map[id.get()],
-        };
         let map_name = |name: &typed_hir::Name| {
             let (symbol_id, mut span) = *name;
             let symbol_id = symbol_map[symbol_id.get()];
-            span.source = map_source(span.source);
+            span.source_id = map_source(span.source_id);
             (symbol_id, span)
         };
         fn map_type(r#type: &mut hir::Type, offset: usize) {
@@ -130,7 +174,7 @@ impl Package {
         let map_type = |r#type: &Spanned<typed_hir::Type>| {
             let (mut r#type, mut span) = r#type.clone();
             map_type(&mut r#type, type_id_offset);
-            span.source = map_source(span.source);
+            span.source_id = map_source(span.source_id);
             (r#type, span)
         };
         for (
@@ -170,13 +214,13 @@ impl Package {
         for type_def in &self.types {
             types.push(match type_def {
                 typed_hir::TypeDef::Struct(typed_hir::Struct {
-                    type_id: _,
+                    id: _,
                     source_id,
                     name,
                     generics,
                     fields,
                 }) => hir::TypeDef::Struct(hir::Struct {
-                    type_id: hir::TypeId(types.len()),
+                    id: hir::TypeId(types.len()),
                     source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
@@ -189,13 +233,13 @@ impl Package {
                         .collect(),
                 }),
                 typed_hir::TypeDef::Enum(typed_hir::Enum {
-                    type_id: _,
+                    id: _,
                     source_id,
                     name,
                     generics,
                     variants,
                 }) => hir::TypeDef::Enum(hir::Enum {
-                    type_id: hir::TypeId(types.len()),
+                    id: hir::TypeId(types.len()),
                     source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
@@ -218,4 +262,10 @@ pub struct FuncSignature {
     pub generics: Vec<typed_hir::Name>,
     pub params: Vec<typed_hir::Param>,
     pub return_type: Option<Spanned<typed_hir::Type>>,
+}
+
+pub struct Module {
+    pub source_id: SourceId,
+    pub func_map: hir::FuncMap,
+    pub type_map: hir::TypeMap,
 }

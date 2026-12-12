@@ -10,6 +10,8 @@ pub mod config;
 
 pub use config::Config;
 
+// TODO: error when two dependencies use the same name
+
 pub struct Project {
     /// Canonical path to the project folder.
     pub path: PathBuf,

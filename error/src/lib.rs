@@ -49,12 +49,12 @@ impl Error {
     }
 
     pub fn source(&self) -> SourceId {
-        self.span.source
+        self.span.source_id
     }
 
     /// Requires an activate [Context]
     pub fn eprint(&self) {
-        self.span.source.with(|span_source| {
+        self.span.source_id.with(|span_source| {
             let text = &span_source.text;
             let path = &span_source.path;
 

@@ -64,7 +64,10 @@ fn group_errors_by_file<'file, 'src>(
 ) -> Vec<(&'file File, Vec<Error>)> {
     let mut source_map = HashMap::<SourceId, Vec<Error>>::new();
     for error in errors {
-        source_map.entry(error.span.source).or_default().push(error);
+        source_map
+            .entry(error.span.source_id)
+            .or_default()
+            .push(error);
     }
     // FIXME: this assert has triggered; probably because of invalid URI comparisons.
     debug_assert!(

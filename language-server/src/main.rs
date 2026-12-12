@@ -429,7 +429,7 @@ impl LanguageServer for Backend {
         let ids = search::extract_idents(&hir);
         if let Some((_, id, _)) = ids.iter().find(|(id_span, _, _)| *id_span == span) {
             for (other_span, other_id, _) in &ids {
-                if *id == *other_id && other_span.source == span.source {
+                if *id == *other_id && other_span.source_id == span.source_id {
                     // NOTE: computing span from scratch every time is inefficient for large files,
                     //       but that is not relevant for the current state of the project
                     highlights.push(DocumentHighlight {
@@ -473,7 +473,7 @@ impl LanguageServer for Backend {
         let target_source_id = ctx.sources.find(&file.source.path).unwrap();
         let idents = search::extract_idents(&hir);
         let Some(&(_, ident_under_cursor, _)) = idents.iter().find(|(ident_span, _, _)| {
-            ident_span.source == target_source_id && ident_span.contains(offset)
+            ident_span.source_id == target_source_id && ident_span.contains(offset)
         }) else {
             eprintln!("References: No searchable identifier found under cursor");
             return Ok(None);
@@ -486,7 +486,7 @@ impl LanguageServer for Backend {
         let mut references = Vec::new();
         for (span, ident, is_def) in idents {
             if ident == ident_under_cursor && (!is_def || include_declaration) {
-                let file = source_id_to_file[&span.source];
+                let file = source_id_to_file[&span.source_id];
                 references.push(Location {
                     uri: file.uri.clone(),
                     range: span_to_ls_range(&file.source.text, span),

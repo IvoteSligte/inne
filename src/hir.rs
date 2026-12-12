@@ -99,7 +99,7 @@ const NOTHING_RETURN_TYPE: Spanned<Type> = (
     Span {
         start: 0,
         end: 0,
-        source: SourceId::DEFAULT,
+        source_id: SourceId::DEFAULT,
     },
 );
 
@@ -161,20 +161,14 @@ impl TypeDef {
         get_field!(self, source_id)
     }
 
-    pub fn type_id(&self) -> TypeId {
-        get_field!(self, type_id)
+    pub fn id(&self) -> TypeId {
+        get_field!(self, id)
     }
-}
-
-#[derive(Clone, Copy)]
-pub enum AstTypeDef<'ast> {
-    Struct(&'ast ast::Struct),
-    Enum(&'ast ast::Enum),
 }
 
 #[derive(Debug, Clone)]
 pub struct Struct {
-    pub type_id: TypeId,
+    pub id: TypeId,
     pub source_id: SourceId,
     pub name: Name,
     pub generics: Vec<Name>,
@@ -189,7 +183,7 @@ pub struct Field {
 
 #[derive(Debug, Clone)]
 pub struct Enum {
-    pub type_id: TypeId,
+    pub id: TypeId,
     pub source_id: SourceId,
     pub name: Name,
     pub generics: Vec<Name>,
@@ -514,16 +508,19 @@ pub fn construct_hir<'ast>(
     Constructor::map_ast_project(ctx, modules, dependencies)
 }
 
-type FuncMap = HashMap<SymbolId, (FuncId, Name)>;
-type TypeMap<'ast> = HashMap<SymbolId, (TypeId, Span, AstTypeDef<'ast>)>;
+/// Maps a name to its ID and the definition's name's span.
+pub type FuncMap = HashMap<SymbolId, (FuncId, Span)>;
+/// Maps a name to its ID and the definition's name's span.
+pub type TypeMap = HashMap<SymbolId, (TypeId, Span)>;
 
-pub(crate) struct Module<'ast> {
+pub struct Module<'ast> {
     path: String,
-    source: SourceId,
+    source_id: SourceId,
     stmts: &'ast [ast::Stmt],
     is_root: bool,
+    is_dependency: bool,
     func_map: FuncMap,
-    type_map: TypeMap<'ast>,
+    type_map: TypeMap,
 }
 
 impl<'ast> Module<'ast> {
@@ -531,21 +528,23 @@ impl<'ast> Module<'ast> {
         let (path, is_root) = Self::module_path_from_source(source_id);
         Self {
             is_root,
+            is_dependency: false,
             path,
-            source: source_id,
+            source_id,
             stmts: &ast.stmts,
             func_map: HashMap::new(),
             type_map: HashMap::new(),
         }
     }
 
-    pub fn new_compiled(source_id: SourceId, func_map: FuncMap, type_map: TypeMap<'ast>) -> Self {
+    pub fn new_dependency(source_id: SourceId, func_map: FuncMap, type_map: TypeMap) -> Self {
         let (path, is_root) = Self::module_path_from_source(source_id);
         Self {
-            path,
-            source: source_id,
-            stmts: &[],
             is_root,
+            is_dependency: true,
+            path,
+            source_id,
+            stmts: &[],
             func_map,
             type_map,
         }
@@ -564,6 +563,8 @@ struct Constructor<'ast> {
     vars: Vec<Name>,
     funcs: Vec<Func>,
     types: Vec<TypeDef>,
+    next_func_index: usize,
+    next_type_index: usize,
     errors: Errors,
 
     // -- Temporaries --
@@ -573,7 +574,7 @@ struct Constructor<'ast> {
     /// The function map of the current module.
     func_map: FuncMap,
     /// The type map of the current module.
-    type_map: TypeMap<'ast>,
+    type_map: TypeMap,
 
     generics: &'ast [Name],
     used_generics: Vec<bool>,
@@ -592,12 +593,14 @@ impl<'ast> Constructor<'ast> {
         modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
         dependencies: &[Package],
     ) -> (Option<Hir>, Vec<Error>) {
-        let modules = ctx.with(|| {
+        let mut modules = ctx.with(|| {
             modules
                 .into_iter()
                 .map(|(source, ast)| Module::new(source, ast))
                 .collect::<Vec<_>>()
         });
+        // Sort by 'is_dependency' so dependencies are always tried first.
+        modules.sort_by_key(|module| module.is_dependency);
         debug_assert!(
             modules
                 .iter()
@@ -619,8 +622,10 @@ impl<'ast> Constructor<'ast> {
             vars: Vec::new(),
             funcs: Vec::new(),
             types: Vec::new(),
+            next_func_index: 0,
+            next_type_index: 0,
             errors: Errors::new(),
-            source_id: SourceId(usize::MAX),
+            source_id: SourceId::DEFAULT,
             func_map: HashMap::new(),
             type_map: HashMap::new(),
             modules,
@@ -629,12 +634,23 @@ impl<'ast> Constructor<'ast> {
             scopes: Vec::new(),
         };
         for package in dependencies {
-            // FIXME: this should create modules for the package as well
-            package.append_to_hir(ctx, &mut _self.vars, &mut _self.funcs, &mut _self.types);
+            package.append_to_hir(
+                ctx,
+                &mut _self.modules,
+                &mut _self.vars,
+                &mut _self.funcs,
+                &mut _self.types,
+            );
         }
         ctx.with(|| {
             for i in 0.._self.modules.len() {
-                _self.add_module_defs(i);
+                _self.add_module_decls(i);
+            }
+            for i in 0.._self.modules.len() {
+                _self.add_module_imports(i);
+            }
+            for i in 0.._self.modules.len() {
+                _self.add_module_type_defs(i);
             }
             let mut root_stmts = Vec::new();
             for i in 0.._self.modules.len() {
@@ -656,15 +672,16 @@ impl<'ast> Constructor<'ast> {
         })
     }
 
-    /// Registers function and type definitions for a module.
-    /// This should be called before `Self::map_module_stmts`.
-    fn add_module_defs(&mut self, index: usize) {
+    /// Registers function and type declarations for a module.
+    /// This should be called before `Self::add_module_imports`.
+    fn add_module_decls(&mut self, index: usize) {
         debug_assert!(self.func_map.is_empty());
         debug_assert!(self.type_map.is_empty());
         debug_assert!(self.scopes.is_empty());
+        self.swap_with_module(index);
         let Module {
             stmts,
-            source,
+            source_id,
             is_root,
             ..
         } = self.modules[index];
@@ -673,7 +690,7 @@ impl<'ast> Constructor<'ast> {
             match stmt {
                 ast::Stmt::Func(func) => {
                     let name = func.name;
-                    if let Some(&(_, prev_func_name)) = self.func_map.get(&name.0) {
+                    if let Some(&(_, prev_func_span)) = self.func_map.get(&name.0) {
                         self.errors.add_with_context(
                             format!(
                                 "Function '{}' was already defined. Functions must have unique names.",
@@ -681,24 +698,25 @@ impl<'ast> Constructor<'ast> {
                             ),
                             name.1,
                             "Previously defined here:",
-                            prev_func_name.1,
+                            prev_func_span,
                         );
                     } else {
-                        let id = FuncId(self.funcs.len());
-                        self.func_map.insert(name.0, (id, func.name));
+                        let id = FuncId(self.next_func_index);
+                        self.next_func_index += 1;
+                        self.func_map.insert(name.0, (id, func.name.1));
                     }
                 }
                 ast::Stmt::Struct(r#struct) => {
-                    self.add_type_to_map(r#struct.name, AstTypeDef::Struct(r#struct));
+                    self.add_type_to_map(r#struct.name);
                 }
                 ast::Stmt::Enum(r#enum) => {
-                    self.add_type_to_map(r#enum.name, AstTypeDef::Enum(r#enum));
+                    self.add_type_to_map(r#enum.name);
                 }
                 _ if !is_root => {
-                    // TODO: better error message and span
+                    // TODO: better span
                     self.errors.add(
-                        format!("In files other than the project root ('main.inne'), only function, struct, and enum declarations are allowed."),
-                        Span::new(0, 0, source),
+                        format!("In files other than 'main.inne', only function, struct, and enum declarations are allowed."),
+                        Span::new(0, 0, source_id),
                     );
                 }
                 _ => {}
@@ -706,17 +724,12 @@ impl<'ast> Constructor<'ast> {
         }
         debug_assert!(self.modules[index].func_map.is_empty());
         debug_assert!(self.modules[index].type_map.is_empty());
-        std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
-        std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+        self.swap_with_module(index);
     }
 
-    #[must_use]
-    fn map_module_stmts(&mut self, index: usize) -> Vec<Stmt> {
-        debug_assert!(self.func_map.is_empty());
-        debug_assert!(self.type_map.is_empty());
-        debug_assert!(self.scopes.is_empty());
-        std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
-        std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+    /// This should be called before `Self::add_module_type_defs`.
+    fn add_module_imports(&mut self, index: usize) {
+        self.swap_with_module(index);
 
         let Module { stmts, .. } = self.modules[index];
         // NOTE: once nested folders are supported, then there will be two paths
@@ -768,18 +781,113 @@ impl<'ast> Constructor<'ast> {
                 }
             }
         }
-        let stmts = self.map_scope(stmts);
+        self.swap_with_module(index);
+    }
 
-        std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
-        std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+    /// Adds type definitions in a module to the global list of types.
+    /// This needs to be done before statements are processed because `StructLiteral`
+    /// and `VariantLiteral` both need access to the type definition bodies.
+    ///
+    /// This should be called before `Self::map_module_stmts`.
+    fn add_module_type_defs(&mut self, index: usize) {
+        debug_assert!(self.scopes.is_empty());
+        self.swap_with_module(index);
+
+        for stmt in self.modules[index].stmts {
+            match stmt {
+                ast::Stmt::Struct(ast::Struct {
+                    name,
+                    generics,
+                    fields,
+                }) => {
+                    for (i, field) in fields.iter().enumerate() {
+                        for other_field in &fields[i + 1..] {
+                            if field.name.0 == other_field.name.0 {
+                                self.errors.add("This field name was already used. Fields must have unique names.", other_field.name.1);
+                                break;
+                            }
+                        }
+                    }
+                    let (type_id, _) = *self.type_map.get(&name.0).unwrap();
+                    let fields = self.with_generics(generics, |_self| {
+                        fields
+                            .iter()
+                            .map(|field| Field {
+                                name: field.name,
+                                r#type: _self.map_type(&field.r#type),
+                            })
+                            .collect()
+                    });
+                    debug_assert_eq!(self.types.len(), type_id.get());
+                    self.types.push(TypeDef::Struct(Struct {
+                        id: type_id,
+                        source_id: self.source_id,
+                        name: *name,
+                        generics: generics.clone(),
+                        fields,
+                    }));
+                }
+                ast::Stmt::Enum(ast::Enum {
+                    name,
+                    generics,
+                    variants,
+                }) => {
+                    for (i, variant) in variants.iter().enumerate() {
+                        for other_variant in &variants[i + 1..] {
+                            if variant.name.0 == other_variant.name.0 {
+                                self.errors.add("This variant name was already used. Variants must have unique names.", other_variant.name.1);
+                                break;
+                            }
+                        }
+                    }
+                    let (type_id, _) = *self.type_map.get(&name.0).unwrap();
+                    let variants = self.with_generics(generics, |_self| {
+                        variants
+                            .iter()
+                            .map(|variant| Variant {
+                                name: variant.name,
+                                payload: variant
+                                    .payload
+                                    .as_ref()
+                                    .map(|payload| _self.map_type(payload)),
+                            })
+                            .collect()
+                    });
+                    debug_assert_eq!(self.types.len(), type_id.get());
+                    self.types.push(TypeDef::Enum(Enum {
+                        id: type_id,
+                        source_id: self.source_id,
+                        name: *name,
+                        generics: generics.clone(),
+                        variants,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        self.swap_with_module(index);
+    }
+
+    #[must_use]
+    fn map_module_stmts(&mut self, index: usize) -> Vec<Stmt> {
+        debug_assert!(self.scopes.is_empty());
+        self.swap_with_module(index);
+        let stmts = self.map_scope(&self.modules[index].stmts);
+        self.swap_with_module(index);
         self.scopes.clear();
         stmts
     }
 
-    fn add_type_to_map(&mut self, name: Name, ast_type_def: AstTypeDef<'ast>) {
+    fn swap_with_module(&mut self, index: usize) {
+        std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
+        std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+        std::mem::swap(&mut self.modules[index].source_id, &mut self.source_id);
+    }
+
+    fn add_type_to_map(&mut self, name: Name) {
         // TODO: error if user defines type with same name as builtin
         //       (unlikely because user-defined types should be PascalCase by convention)
-        if let Some(&(_, prev_type_span, _)) = self.type_map.get(&name.0) {
+        if let Some(&(_, prev_type_span)) = self.type_map.get(&name.0) {
             self.errors.add_with_context(
                 format!(
                     "Type '{}' was already defined. Types must have unique names.",
@@ -790,8 +898,9 @@ impl<'ast> Constructor<'ast> {
                 prev_type_span,
             );
         } else {
-            let id = TypeId(self.types.len());
-            self.type_map.insert(name.0, (id, name.1, ast_type_def));
+            let id = TypeId(self.next_type_index);
+            self.next_type_index += 1;
+            self.type_map.insert(name.0, (id, name.1));
         }
     }
 
@@ -875,84 +984,14 @@ impl<'ast> Constructor<'ast> {
                     });
                     self.scopes = global_scopes;
                 }
-                ast::Stmt::Struct(ast::Struct {
-                    name,
-                    generics,
-                    fields,
-                }) => {
+                ast::Stmt::Struct(ast::Struct { name, .. })
+                | ast::Stmt::Enum(ast::Enum { name, .. }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function as context
                         self.errors
                             .add("Types cannot not be defined inside functions.", name.1);
                         continue;
                     }
-                    for (i, field) in fields.iter().enumerate() {
-                        for other_field in &fields[i + 1..] {
-                            if field.name.0 == other_field.name.0 {
-                                self.errors.add("This field name was already used. Fields must have unique names.", other_field.name.1);
-                                break;
-                            }
-                        }
-                    }
-                    let (type_id, _, _) = *self.type_map.get(&name.0).unwrap();
-                    let fields = self.with_generics(generics, |_self| {
-                        fields
-                            .iter()
-                            .map(|field| Field {
-                                name: field.name,
-                                r#type: _self.map_type(&field.r#type),
-                            })
-                            .collect()
-                    });
-                    debug_assert_eq!(self.types.len(), type_id.get());
-                    self.types.push(TypeDef::Struct(Struct {
-                        type_id,
-                        source_id: self.source_id,
-                        name: *name,
-                        generics: generics.clone(),
-                        fields,
-                    }));
-                }
-                ast::Stmt::Enum(ast::Enum {
-                    name,
-                    generics,
-                    variants,
-                }) => {
-                    if self.scopes.len() > 1 {
-                        // TODO: add outer function as context
-                        self.errors
-                            .add("Types cannot not be defined inside functions.", name.1);
-                        continue;
-                    }
-                    for (i, variant) in variants.iter().enumerate() {
-                        for other_variant in &variants[i + 1..] {
-                            if variant.name.0 == other_variant.name.0 {
-                                self.errors.add("This variant name was already used. Variants must have unique names.", other_variant.name.1);
-                                break;
-                            }
-                        }
-                    }
-                    let (type_id, _, _) = *self.type_map.get(&name.0).unwrap();
-                    let variants = self.with_generics(generics, |_self| {
-                        variants
-                            .iter()
-                            .map(|variant| Variant {
-                                name: variant.name,
-                                payload: variant
-                                    .payload
-                                    .as_ref()
-                                    .map(|payload| _self.map_type(payload)),
-                            })
-                            .collect()
-                    });
-                    debug_assert_eq!(self.types.len(), type_id.get());
-                    self.types.push(TypeDef::Enum(Enum {
-                        type_id,
-                        source_id: self.source_id,
-                        name: *name,
-                        generics: generics.clone(),
-                        variants,
-                    }));
                 }
                 ast::Stmt::Import(ast::Import { path }) => {
                     if self.scopes.len() > 1 {
@@ -1094,86 +1133,84 @@ impl<'ast> Constructor<'ast> {
 
     #[must_use]
     fn map_expr(&mut self, (expr, span): &'ast ast::SpannedExpr) -> SpannedExpr {
-        (
-            match expr {
-                ast::Expr::Binary(ast::Binary { op, left, right }) => Expr::Binary(Binary {
-                    op: *op,
-                    left: Box::new(self.map_expr(left)),
-                    right: Box::new(self.map_expr(right)),
-                }),
-                ast::Expr::Unary(ast::Unary { op, expr }) => Expr::Unary(Unary {
-                    op: *op,
-                    expr: Box::new(self.map_expr(expr)),
-                }),
-                ast::Expr::Call(ast::Call { name, args }) => {
-                    let func_id = match self.func_map.get(&name.0) {
-                        Some(&(func_id, _)) => func_id,
-                        None if name.0 == SymbolId::PRINT => FuncId::PRINT,
-                        None if name.0 == SymbolId::LEN => FuncId::LEN,
-                        None if name.0 == SymbolId::CONTAINS => FuncId::CONTAINS,
-                        None if name.0 == SymbolId::PUSH => FuncId::PUSH,
-                        None if name.0 == SymbolId::REMOVE_AT => FuncId::REMOVE_AT,
-                        None => {
-                            // TODO: add context if function is defined as variable
-                            // TODO: add similarly named functions as context
-                            self.errors
-                                .add(format!("Unknown function '{}'", name.0), name.1);
-                            FuncId::UNKNOWN
-                        }
-                    };
-                    Expr::Call(Call {
+        let expr = match expr {
+            ast::Expr::Binary(ast::Binary { op, left, right }) => Expr::Binary(Binary {
+                op: *op,
+                left: Box::new(self.map_expr(left)),
+                right: Box::new(self.map_expr(right)),
+            }),
+            ast::Expr::Unary(ast::Unary { op, expr }) => Expr::Unary(Unary {
+                op: *op,
+                expr: Box::new(self.map_expr(expr)),
+            }),
+            ast::Expr::Call(ast::Call { name, args }) => {
+                let func_id = match self.func_map.get(&name.0) {
+                    Some(&(func_id, _)) => func_id,
+                    None if name.0 == SymbolId::PRINT => FuncId::PRINT,
+                    None if name.0 == SymbolId::LEN => FuncId::LEN,
+                    None if name.0 == SymbolId::CONTAINS => FuncId::CONTAINS,
+                    None if name.0 == SymbolId::PUSH => FuncId::PUSH,
+                    None if name.0 == SymbolId::REMOVE_AT => FuncId::REMOVE_AT,
+                    None => {
+                        // TODO: add context if function is defined as variable
+                        // TODO: add similarly named functions as context
+                        self.errors
+                            .add(format!("Unknown function '{}'", name.0), name.1);
+                        FuncId::UNKNOWN
+                    }
+                };
+                Expr::Call(Call {
+                    name: *name,
+                    func_id,
+                    args: args.iter().map(|elem| self.map_expr(elem)).collect(),
+                })
+            }
+            ast::Expr::EmptyList(ast::EmptyList { element_type }) => Expr::EmptyList(EmptyList {
+                element_type: self.map_type(element_type),
+            }),
+            ast::Expr::List(ast::List { elements }) => Expr::List(List {
+                elements: elements.iter().map(|elem| self.map_expr(elem)).collect(),
+            }),
+            ast::Expr::EmptyMap(ast::EmptyMap {
+                key_type,
+                value_type,
+            }) => Expr::EmptyMap(EmptyMap {
+                key_type: self.map_type(key_type),
+                value_type: self.map_type(value_type),
+            }),
+            ast::Expr::Map(ast::Map { pairs }) => Expr::Map(Map {
+                pairs: pairs
+                    .iter()
+                    .map(|pair| Pair {
+                        key: self.map_expr(&pair.key),
+                        value: self.map_expr(&pair.value),
+                    })
+                    .collect(),
+            }),
+            ast::Expr::StructLiteral(ast::StructLiteral { name, fields }) => {
+                let mut fields = fields
+                    .iter()
+                    .map(|ast::FieldLiteral { name, value }| FieldLiteral {
                         name: *name,
-                        func_id,
-                        args: args.iter().map(|elem| self.map_expr(elem)).collect(),
+                        value: self.map_expr(value),
                     })
-                }
-                ast::Expr::EmptyList(ast::EmptyList { element_type }) => {
-                    Expr::EmptyList(EmptyList {
-                        element_type: self.map_type(element_type),
-                    })
-                }
-                ast::Expr::List(ast::List { elements }) => Expr::List(List {
-                    elements: elements.iter().map(|elem| self.map_expr(elem)).collect(),
-                }),
-                ast::Expr::EmptyMap(ast::EmptyMap {
-                    key_type,
-                    value_type,
-                }) => Expr::EmptyMap(EmptyMap {
-                    key_type: self.map_type(key_type),
-                    value_type: self.map_type(value_type),
-                }),
-                ast::Expr::Map(ast::Map { pairs }) => Expr::Map(Map {
-                    pairs: pairs
-                        .iter()
-                        .map(|pair| Pair {
-                            key: self.map_expr(&pair.key),
-                            value: self.map_expr(&pair.value),
-                        })
-                        .collect(),
-                }),
-                ast::Expr::StructLiteral(ast::StructLiteral { name, fields }) => {
-                    let mut fields = fields
-                        .iter()
-                        .map(|ast::FieldLiteral { name, value }| FieldLiteral {
-                            name: *name,
-                            value: self.map_expr(value),
-                        })
-                        .collect::<Vec<_>>();
-                    for (i, field) in fields.iter().enumerate() {
-                        for other_field in &fields[i + 1..] {
-                            if field.name.0 == other_field.name.0 {
-                                self.errors.add_with_context(
-                                    format!("Field '{}' was already set", field.name.0),
-                                    field.name.1,
-                                    "Previously set here:",
-                                    other_field.name.1,
-                                );
-                            }
+                    .collect::<Vec<_>>();
+                for (i, field) in fields.iter().enumerate() {
+                    for other_field in &fields[i + 1..] {
+                        if field.name.0 == other_field.name.0 {
+                            self.errors.add_with_context(
+                                format!("Field '{}' was already set", field.name.0),
+                                field.name.1,
+                                "Previously set here:",
+                                other_field.name.1,
+                            );
                         }
                     }
-                    let type_id = match self.type_map.get(&name.0) {
-                        Some((type_id, type_span, AstTypeDef::Struct(type_ast))) => {
-                            for type_field in &type_ast.fields {
+                }
+                let type_id = match self.type_map.get(&name.0) {
+                    Some((type_id, type_span)) => match &self.types[type_id.get()] {
+                        TypeDef::Struct(r#struct) => {
+                            for type_field in &r#struct.fields {
                                 if !fields
                                     .iter()
                                     .find(|field| field.name.0 == type_field.name.0)
@@ -1186,7 +1223,7 @@ impl<'ast> Constructor<'ast> {
                                 }
                             }
                             fields.sort_by_cached_key(|field| {
-                                match type_ast
+                                match r#struct
                                     .fields
                                     .iter()
                                     .position(|type_field| field.name.0 == type_field.name.0)
@@ -1208,31 +1245,41 @@ impl<'ast> Constructor<'ast> {
                             });
                             *type_id
                         }
-                        Some((_, type_span, AstTypeDef::Enum(_))) => {
-                            self.errors.add_with_context(format!("Tried to create a value of type '{}' as a struct, but it is an enum.", name.0), name.1, "Type defined here:", *type_span);
+                        TypeDef::Enum(_) => {
+                            self.errors.add_with_context(
+                                format!(
+                                    "Tried to create a value of type '{}' as a struct, but it is an enum.",
+                                    name.0,
+                                ),
+                                name.1,
+                                "Type defined here:",
+                                *type_span,
+                            );
                             TypeId::UNKNOWN
                         }
-                        None => {
-                            // TODO: add similar type/generic/function names as contexts
-                            self.errors
-                                .add(format!("Unknown type '{}'", name.0), name.1);
-                            TypeId::UNKNOWN
-                        }
-                    };
-                    Expr::StructLiteral(StructLiteral {
-                        type_id: type_id,
-                        name: *name,
-                        fields,
-                    })
-                }
-                ast::Expr::VariantLiteral(ast::VariantLiteral {
-                    enum_name,
-                    name,
-                    payload,
-                }) => {
-                    let (type_id, variant_index) = match self.type_map.get(&enum_name.0) {
-                        Some((type_id, type_span, AstTypeDef::Enum(type_ast))) => {
-                            let variant_index = match type_ast
+                    },
+                    None => {
+                        // TODO: add similar type/generic/function names as contexts
+                        self.errors
+                            .add(format!("Unknown type '{}'", name.0), name.1);
+                        TypeId::UNKNOWN
+                    }
+                };
+                Expr::StructLiteral(StructLiteral {
+                    type_id,
+                    name: *name,
+                    fields,
+                })
+            }
+            ast::Expr::VariantLiteral(ast::VariantLiteral {
+                enum_name,
+                name,
+                payload,
+            }) => {
+                let (type_id, variant_index) = match self.type_map.get(&enum_name.0) {
+                    Some((type_id, type_span)) => match &self.types[type_id.get()] {
+                        TypeDef::Enum(r#enum) => {
+                            let variant_index = match r#enum
                                 .variants
                                 .iter()
                                 .position(|variant| variant.name.0 == name.0)
@@ -1253,7 +1300,7 @@ impl<'ast> Constructor<'ast> {
                             };
                             (*type_id, variant_index)
                         }
-                        Some((_, type_span, AstTypeDef::Struct(_))) => {
+                        TypeDef::Struct(_) => {
                             self.errors.add_with_context(
                                 format!(
                                     "Tried to create a value of type '{}' as an enum, but it is a struct.",
@@ -1265,71 +1312,71 @@ impl<'ast> Constructor<'ast> {
                             );
                             (TypeId::UNKNOWN, usize::MAX)
                         }
-                        None => {
-                            // TODO: add similar type/function/generic names as contexts
-                            self.errors
-                                .add(format!("Unknown type '{}'", enum_name.0), enum_name.1);
-                            (TypeId::UNKNOWN, usize::MAX)
-                        }
-                    };
-                    let payload = payload
-                        .as_ref()
-                        .map(|payload| Box::new(self.map_expr(payload)));
-                    Expr::VariantLiteral(VariantLiteral {
-                        type_id,
-                        variant_index,
-                        enum_name: *enum_name,
-                        name: *name,
-                        payload,
-                    })
-                }
-                ast::Expr::Index(ast::Index { expr, index }) => Expr::Index(Index {
-                    expr: Box::new(self.map_expr(expr)),
-                    index: Box::new(self.map_expr(index)),
-                }),
-                ast::Expr::Member(ast::Member { expr, member }) => Expr::Member(Member {
-                    expr: Box::new(self.map_expr(expr)),
-                    // Can't link the member to the actual struct field
-                    // because we do not yet know which type/struct expr is.
-                    member: *member,
-                    // Default values
-                    type_id: TypeId::UNKNOWN,
-                    field_index: usize::MAX,
-                }),
-                ast::Expr::Var(name) => {
-                    match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
-                        Some(&var_id) => Expr::Var(var_id),
-                        None => {
-                            // TODO: add context if variable is defined as function or in global scope
-                            // TODO: add similarly named variables as context
-                            self.errors
-                                .add(format!("Unknown variable '{}'", name), *span);
-                            Expr::Var(VarId::UNKNOWN)
-                        }
+                    },
+                    None => {
+                        // TODO: add similar type/function/generic names as contexts
+                        self.errors
+                            .add(format!("Unknown type '{}'", enum_name.0), enum_name.1);
+                        (TypeId::UNKNOWN, usize::MAX)
+                    }
+                };
+                let payload = payload
+                    .as_ref()
+                    .map(|payload| Box::new(self.map_expr(payload)));
+                Expr::VariantLiteral(VariantLiteral {
+                    type_id,
+                    variant_index,
+                    enum_name: *enum_name,
+                    name: *name,
+                    payload,
+                })
+            }
+            ast::Expr::Index(ast::Index { expr, index }) => Expr::Index(Index {
+                expr: Box::new(self.map_expr(expr)),
+                index: Box::new(self.map_expr(index)),
+            }),
+            ast::Expr::Member(ast::Member { expr, member }) => Expr::Member(Member {
+                expr: Box::new(self.map_expr(expr)),
+                // Can't link the member to the actual struct field
+                // because we do not yet know which type/struct expr is.
+                member: *member,
+                // Default values
+                type_id: TypeId::UNKNOWN,
+                field_index: usize::MAX,
+            }),
+            ast::Expr::Var(name) => {
+                match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                    Some(&var_id) => Expr::Var(var_id),
+                    None => {
+                        // TODO: add context if variable is defined as function or in global scope
+                        // TODO: add similarly named variables as context
+                        self.errors
+                            .add(format!("Unknown variable '{}'", name), *span);
+                        Expr::Var(VarId::UNKNOWN)
                     }
                 }
-                ast::Expr::Int(symbol) => {
-                    Expr::Int(symbol.with(|int_str| self.parse_int((int_str, *span))))
-                }
-                ast::Expr::Bool(bool) => Expr::Bool(*bool),
-                ast::Expr::Char(char) => Expr::Char(*char),
-                ast::Expr::String(string) => Expr::String(*string),
-                ast::Expr::Range(ast::Range { start, end }) => Expr::Range(Range {
-                    start: Box::new(self.map_expr(start)),
-                    end: Box::new(self.map_expr(end)),
-                }),
-                ast::Expr::FormatString(ast::FormatString { segments, end_text }) => {
-                    Expr::FormatString(FormatString {
-                        segments: segments
-                            .iter()
-                            .map(|(text, expr)| (*text, self.map_expr(expr)))
-                            .collect(),
-                        end_text: *end_text,
-                    })
-                }
-            },
-            *span,
-        )
+            }
+            ast::Expr::Int(symbol) => {
+                Expr::Int(symbol.with(|int_str| self.parse_int((int_str, *span))))
+            }
+            ast::Expr::Bool(bool) => Expr::Bool(*bool),
+            ast::Expr::Char(char) => Expr::Char(*char),
+            ast::Expr::String(string) => Expr::String(*string),
+            ast::Expr::Range(ast::Range { start, end }) => Expr::Range(Range {
+                start: Box::new(self.map_expr(start)),
+                end: Box::new(self.map_expr(end)),
+            }),
+            ast::Expr::FormatString(ast::FormatString { segments, end_text }) => {
+                Expr::FormatString(FormatString {
+                    segments: segments
+                        .iter()
+                        .map(|(text, expr)| (*text, self.map_expr(expr)))
+                        .collect(),
+                    end_text: *end_text,
+                })
+            }
+        };
+        (expr, *span)
     }
 
     #[must_use]
@@ -1407,10 +1454,10 @@ impl<'ast> Constructor<'ast> {
             }
             _ => {
                 let id = match self.type_map.get(&name.0) {
-                    Some((type_id, _, ast_type)) => {
-                        let num_generics = match ast_type {
-                            AstTypeDef::Struct(r#struct) => r#struct.generics.len(),
-                            AstTypeDef::Enum(r#enum) => r#enum.generics.len(),
+                    Some((type_id, _)) => {
+                        let num_generics = match &self.types[type_id.get()] {
+                            TypeDef::Struct(r#struct) => r#struct.generics.len(),
+                            TypeDef::Enum(r#enum) => r#enum.generics.len(),
                         };
                         if generics.len() < num_generics {
                             // Span on only the closing '>' of the generic arguments.
@@ -1502,16 +1549,23 @@ impl<'ast> Constructor<'ast> {
 
         SymbolId::with_iter(
             suffix_segments.iter().map(|(symbol_id, _)| *symbol_id),
-            |symbol_strs| {
-                let segments = crate::module_path_segments(current_path).chain(symbol_strs);
+            |relative_segments| {
+                let absolute_segments =
+                    crate::module_path_segments(current_path).chain(relative_segments.clone());
                 let (module, num_eq) = self
                     .modules
                     .iter()
                     .map(|module| {
-                        let num_eq = crate::module_path_segments(&module.path)
-                            .zip(segments.clone())
-                            .take_while(|(l, r)| l == r)
-                            .count();
+                        let num_eq = match module.is_dependency {
+                            true => crate::module_path_segments(&module.path)
+                                .zip(relative_segments.clone())
+                                .take_while(|(l, r)| l == r)
+                                .count(),
+                            false => crate::module_path_segments(&module.path)
+                                .zip(absolute_segments.clone())
+                                .take_while(|(l, r)| l == r)
+                                .count(),
+                        };
                         (module, num_eq)
                     })
                     .max_by_key(|(_, num_eq)| *num_eq)

@@ -1,0 +1,6 @@
+import dependency/submodule/TypeDefinition
+
+print(TypeDefinition:{
+    field: 10
+    field2: true
+})

@@ -222,10 +222,12 @@ impl Override<'_> {
                 self.expr(start);
                 self.expr(end);
             }
-            Expr::EmptyList(_) => self.r#type(Span::new(span.start + 1, span.end - 1, span.source)),
+            Expr::EmptyList(_) => {
+                self.r#type(Span::new(span.start + 1, span.end - 1, span.source_id))
+            }
             Expr::List(List { elements }) => elements.iter().for_each(|item| self.expr(&item)),
             Expr::EmptyMap(_) => {
-                self.r#type(Span::new(span.start + 1, span.end - 1, span.source));
+                self.r#type(Span::new(span.start + 1, span.end - 1, span.source_id));
             }
             Expr::Map(Map { pairs }) => pairs.iter().for_each(|Pair { key, value }| {
                 self.expr(key);

@@ -16,20 +16,24 @@ pub use token::*;
 pub struct Span {
     pub start: usize,
     pub end: usize,
-    pub source: SourceId,
+    pub source_id: SourceId,
 }
 
 impl Span {
-    pub fn new(start: usize, end: usize, source: SourceId) -> Self {
-        Self { start, end, source }
+    pub fn new(start: usize, end: usize, source_id: SourceId) -> Self {
+        Self {
+            start,
+            end,
+            source_id,
+        }
     }
 
     pub fn union(self, other: Self) -> Self {
-        debug_assert_eq!(self.source, other.source);
+        debug_assert_eq!(self.source_id, other.source_id);
         Self {
             start: self.start,
             end: other.end,
-            source: self.source,
+            source_id: self.source_id,
         }
     }
 
