@@ -56,21 +56,10 @@ pub fn compile_and_run(root_path: Option<PathBuf>) -> bool {
     (|| {
         debug_assert!(root_path.as_ref().is_none_or(|path| path.is_file()));
         let root_path = root_path.or_else(find_project_root)?;
-        let (_, modules, config) = read_project(&root_path)?;
-        let dependencies = config.as_ref().map(load_dependencies).unwrap_or(Vec::new());
+        let project = read_project(&root_path)?;
         let mut ctx = Context::new();
-        let mut asts = Vec::new();
-        for source in modules {
-            let source_id = ctx.sources.add(source);
-            let tokens = construct_tokens(&mut ctx, source_id)?;
-            let ast = construct_ast(&ctx, tokens)?;
-            asts.push((source_id, ast));
-        }
-        let ast_refs = asts.iter().map(|(source, ast)| (*source, ast));
-        let hir = construct_hir(&ctx, ast_refs, &dependencies)?;
-        let typed_hir = construct_typed_hir(&ctx, hir)?;
-        let mir = construct_mir(&ctx, &typed_hir)?;
-        Interpreter::run(&mir);
+        let package = compile_project(&mut ctx, project)?;
+        Interpreter::run(&package.mir);
         Some(())
     })()
     .is_some()

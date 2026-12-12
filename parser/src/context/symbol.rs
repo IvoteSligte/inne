@@ -52,6 +52,22 @@ impl Symbols {
     pub fn get(&self, symbol: &str) -> Option<SymbolId> {
         self.map.get(symbol).copied()
     }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Returns an iterator over symbol IDs and associated strings.
+    /// The returned symbol IDs are always `0..`
+    pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &str)> {
+        (0..)
+            .map(SymbolId)
+            .zip(self.list.iter().map(String::as_str))
+    }
 }
 
 macros::usize_newtype! {

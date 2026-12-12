@@ -1,5 +1,6 @@
 use super::CONTEXT;
 
+#[derive(Clone)]
 pub struct Sources(Vec<Source>);
 
 impl Sources {
@@ -13,15 +14,31 @@ impl Sources {
         SourceId(len)
     }
 
-    pub fn find(&self, path: &str) -> Option<SourceId> {
+    pub fn find(&self, source_path: &str) -> Option<SourceId> {
         self.0
             .iter()
-            .position(|source| source.path == path)
+            .position(|source| source.path == source_path)
             .map(|index| SourceId(index))
+    }
+
+    pub fn contains(&self, source_path: &str) -> bool {
+        self.find(source_path).is_some()
     }
 
     pub fn get(&self, id: SourceId) -> Option<&Source> {
         self.0.get(id.get())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (SourceId, &Source)> {
+        (0..).map(SourceId).zip(self.0.iter())
     }
 }
 

@@ -13,6 +13,7 @@ language:
 - allow global code that does not depend on code from other files in the same project (to prevent cycles) // low priority
 - panic, assert                 // low priority
 - runtime out-of-bounds/overflow checks
+  - stack traces
 - builtin functions
   - pop<T>(list<T>) -> Option<T>
 - floats

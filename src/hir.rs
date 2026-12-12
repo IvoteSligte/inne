@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     Ast, Context, Error, Errors, Package, SourceId, Span, Spanned, StringSegment, SymbolId, ast,
-    is_root_module_path, mir, package, util::write_comma_separated, value::Int,
+    is_root_module_path, mir, util::write_comma_separated, value::Int,
 };
 
 pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
@@ -43,6 +43,8 @@ impl FuncId {
 }
 
 pub struct Hir {
+    // vars, funcs, and types should be ordered by their IDs (VarId, FuncId, TypeId)
+    //
     /// Essentially `HashMap<DefId, DefInfo>`, but all [DefId]`s are consecutive.
     pub vars: Vec<Name>,
     pub funcs: Vec<Func>,
@@ -468,27 +470,26 @@ pub struct Loop {
     pub body: Block,
 }
 
-// TODO: return (Option<Hir>, Vec<Error>) instead because the HIR may be recoverable on error
 /// Assumes that `modules` contains only paths with the `.inne` extension,
 /// that `modules` does not contain a module with the same path as the root,
 /// and that no two modules have the same path.
 ///
 /// Paths should be valid UTF-8.
 pub fn construct_hir<'ast>(
-    ctx: &Context,
+    ctx: &mut Context,
     modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
     dependencies: &[Package],
-) -> Result<Hir, Vec<Error>> {
-    ctx.with(|| Constructor::map_ast_project(modules, dependencies))
+) -> (Option<Hir>, Vec<Error>) {
+    Constructor::map_ast_project(ctx, modules, dependencies)
 }
 
 type FuncMap = HashMap<SymbolId, (FuncId, Name)>;
 type TypeMap<'ast> = HashMap<SymbolId, (TypeId, Span, AstTypeDef<'ast>)>;
 
-struct Module<'ast> {
+pub(crate) struct Module<'ast> {
     path: String,
     source: SourceId,
-    ast: &'ast Ast,
+    stmts: &'ast [ast::Stmt],
     is_root: bool,
     func_map: FuncMap,
     type_map: TypeMap<'ast>,
@@ -496,16 +497,34 @@ struct Module<'ast> {
 
 impl<'ast> Module<'ast> {
     pub fn new(source_id: SourceId, ast: &'ast Ast) -> Self {
-        // TODO: add source_id.module_path()
-        let path = source_id.with(|source| crate::strip_extension(&source.path).to_string());
+        let (path, is_root) = Self::module_path_from_source(source_id);
         Self {
-            is_root: is_root_module_path(&path),
+            is_root,
             path,
             source: source_id,
-            ast,
+            stmts: &ast.stmts,
             func_map: HashMap::new(),
             type_map: HashMap::new(),
         }
+    }
+
+    pub fn new_compiled(source_id: SourceId, func_map: FuncMap, type_map: TypeMap<'ast>) -> Self {
+        let (path, is_root) = Self::module_path_from_source(source_id);
+        Self {
+            path,
+            source: source_id,
+            stmts: &[],
+            is_root,
+            func_map,
+            type_map,
+        }
+    }
+
+    fn module_path_from_source(source_id: SourceId) -> (String, bool) {
+        // TODO: add source_id.module_path()
+        let path = source_id.with(|source| crate::strip_extension(&source.path).to_string());
+        let is_root = is_root_module_path(&path);
+        (path, is_root)
     }
 }
 
@@ -538,13 +557,16 @@ impl<'ast> Constructor<'ast> {
     /// Paths should be valid UTF-8.
     #[must_use]
     pub fn map_ast_project(
+        ctx: &mut Context,
         modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
         dependencies: &[Package],
-    ) -> Result<Hir, Vec<Error>> {
-        let modules = modules
-            .into_iter()
-            .map(|(source, ast)| Module::new(source, ast))
-            .collect::<Vec<_>>();
+    ) -> (Option<Hir>, Vec<Error>) {
+        let modules = ctx.with(|| {
+            modules
+                .into_iter()
+                .map(|(source, ast)| Module::new(source, ast))
+                .collect::<Vec<_>>()
+        });
         debug_assert!(
             modules
                 .iter()
@@ -576,101 +598,30 @@ impl<'ast> Constructor<'ast> {
             scopes: Vec::new(),
         };
         for package in dependencies {
-            let func_id_offset = _self.funcs.len();
-            let type_id_offset = _self.types.len();
-
-            fn map_type(r#type: &mut Type, offset: usize) {
-                match r#type {
-                    Type::Ref(r#type) => map_type(r#type, offset),
-                    Type::List(element) => map_type(element, offset),
-                    Type::Map { key, value } => {
-                        map_type(key, offset);
-                        map_type(value, offset);
-                    }
-                    Type::Named { id, generics } => {
-                        id.0 += offset;
-                        for generic in generics {
-                            map_type(generic, offset);
-                        }
-                    }
-                    _ => {}
+            // FIXME: this should create modules for the package as well
+            package.append_to_hir(ctx, &mut _self.vars, &mut _self.funcs, &mut _self.types);
+        }
+        ctx.with(|| {
+            for i in 0.._self.modules.len() {
+                _self.add_module_defs(i);
+            }
+            let mut root_stmts = Vec::new();
+            for i in 0.._self.modules.len() {
+                let stmts = _self.map_module_stmts(i);
+                if _self.modules[i].is_root {
+                    root_stmts = stmts;
                 }
             }
-
-            for package::Func {
-                id,
-                source_id,
-                name,
-                generics,
-                params,
-                return_type,
-                body,
-            } in &package.funcs
-            {
-                let mut params = params.to_vec();
-                let mut return_type = return_type.clone();
-                for param in &mut params {
-                    map_type(&mut param.r#type.0, type_id_offset);
-                }
-                if let Some(return_type) = return_type.as_mut() {
-                    map_type(&mut return_type.0, type_id_offset);
-                }
-                let mut body = body.clone();
-                for block in &mut body.blocks {
-                    for stmt in &mut block.stmts {
-                        match &mut stmt.op {
-                            mir::Op::Call { func_id, args: _ } => func_id.0 += func_id_offset,
-                            _ => {}
-                        }
-                    }
-                }
-                _self.funcs.push(Func {
-                    id: *id,
-                    source_id: *source_id,
-                    name: *name,
-                    generics: generics.clone(),
-                    params: params.clone(),
-                    return_type,
-                    body: FuncBody::Compiled(body),
-                });
-            }
-            for type_def in &package.types {
-                let mut type_def = (*type_def).clone();
-                match &mut type_def {
-                    TypeDef::Struct(r#struct) => {
-                        for field in &mut r#struct.fields {
-                            map_type(&mut field.r#type.0, type_id_offset);
-                        }
-                    }
-                    TypeDef::Enum(r#enum) => {
-                        for variant in &mut r#enum.variants {
-                            if let Some(payload) = variant.payload.as_mut() {
-                                map_type(&mut payload.0, type_id_offset);
-                            }
-                        }
-                    }
-                }
-                _self.types.push(type_def);
-            }
-        }
-        for i in 0.._self.modules.len() {
-            _self.add_module_defs(i);
-        }
-        let mut root_stmts = Vec::new();
-        for i in 0.._self.modules.len() {
-            let stmts = _self.map_module_stmts(i);
-            if _self.modules[i].is_root {
-                root_stmts = stmts;
-            }
-        }
-        if !_self.errors.is_empty() {
-            return Err(_self.errors.into_inner());
-        }
-        Ok(Hir {
-            vars: _self.vars,
-            funcs: _self.funcs,
-            types: _self.types,
-            stmts: root_stmts,
+            let errors = _self.errors.into_inner();
+            (
+                errors.is_empty().then_some(Hir {
+                    vars: _self.vars,
+                    funcs: _self.funcs,
+                    types: _self.types,
+                    stmts: root_stmts,
+                }),
+                errors,
+            )
         })
     }
 
@@ -681,13 +632,13 @@ impl<'ast> Constructor<'ast> {
         debug_assert!(self.type_map.is_empty());
         debug_assert!(self.scopes.is_empty());
         let Module {
-            ast,
+            stmts,
             source,
             is_root,
             ..
         } = self.modules[index];
 
-        for stmt in &ast.stmts {
+        for stmt in stmts {
             match stmt {
                 ast::Stmt::Func(func) => {
                     let name = func.name;
@@ -736,13 +687,13 @@ impl<'ast> Constructor<'ast> {
         std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
         std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
 
-        let Module { ast, .. } = self.modules[index];
+        let Module { stmts, .. } = self.modules[index];
         // NOTE: once nested folders are supported, then there will be two paths
         //       for submodules of the current module: 'parent/' and 'parent/module/'
         let current_path = crate::module_path_parent(&self.modules[index].path).unwrap_or("");
 
         // Process imports.
-        for stmt in &ast.stmts {
+        for stmt in stmts {
             let ast::Stmt::Import(ast::Import { path }) = stmt else {
                 continue;
             };
@@ -786,7 +737,7 @@ impl<'ast> Constructor<'ast> {
                 }
             }
         }
-        let stmts = self.map_scope(&ast.stmts);
+        let stmts = self.map_scope(stmts);
 
         std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
         std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
@@ -1372,7 +1323,7 @@ impl<'ast> Constructor<'ast> {
                 *span,
             );
         }
-        let generics = generics
+        let mut generics = generics
             .iter()
             .map(|generic| self.map_type(generic).0)
             .collect::<Vec<_>>();
@@ -1425,7 +1376,45 @@ impl<'ast> Constructor<'ast> {
             }
             _ => {
                 let id = match self.type_map.get(&name.0) {
-                    Some((type_id, _, _)) => *type_id,
+                    Some((type_id, _, ast_type)) => {
+                        let num_generics = match ast_type {
+                            AstTypeDef::Struct(r#struct) => r#struct.generics.len(),
+                            AstTypeDef::Enum(r#enum) => r#enum.generics.len(),
+                        };
+                        if generics.len() < num_generics {
+                            // Span on only the closing '>' of the generic arguments.
+                            let span = Span {
+                                start: span.end - 1,
+                                ..*span
+                            };
+                            self.errors.add(
+                                format!("The type '{}' requires {} generic arguments, but only {} are given",
+                                    name.0,
+                                    num_generics,
+                                    generics.len(),
+                                ),
+                                span,
+                            );
+                            generics.extend(std::iter::repeat_n(
+                                Type::UNKNOWN,
+                                num_generics - generics.len(),
+                            ));
+                        }
+                        if generics.len() > num_generics {
+                            // TODO: narrower span on only the first extra generic argument
+                            self.errors.add(
+                                format!(
+                                    "The type '{}' only takes {} generic arguments, but found {}",
+                                    name.0,
+                                    num_generics,
+                                    generics.len()
+                                ),
+                                *span,
+                            );
+                            generics.truncate(num_generics);
+                        }
+                        *type_id
+                    }
                     None => {
                         // TODO: add similarly named types/functions/generics as contexts
                         self.errors
@@ -1433,7 +1422,6 @@ impl<'ast> Constructor<'ast> {
                         TypeId::UNKNOWN
                     }
                 };
-                // TODO: check that number of generics matches
                 Type::Named { id, generics }
             }
         };

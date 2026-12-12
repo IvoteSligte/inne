@@ -14,23 +14,25 @@ pub struct Project {
 impl Project {
     /// Returns `None` on error.
     pub fn new(root_path: &Path) -> Option<Self> {
-        let (root_dir_path, modules, config) = match inne::read_project(&root_path) {
+        let project = match inne::read_project(&root_path) {
             Ok(out) => out,
             Err(err) => {
                 eprintln!("Failed to read project modules: {}", err);
                 return None;
             }
         };
-        let dependencies = config
+        let dependencies = project
+            .config
             .as_ref()
             .map(inne::load_dependencies)
             .unwrap_or(Vec::new());
         Some(Self {
-            files: modules
+            files: project
+                .modules
                 .into_iter()
                 .map(|source| {
                     // NOTE: unwrap can theoretically fail if the file was removed since the last check
-                    let path = root_dir_path.join(&source.path);
+                    let path = project.path.join(&source.path);
                     let uri = Uri::from_file_path(path)
                         .unwrap_or_else(|| panic!("The file at '{}' does not exist", source.path));
                     File::new(&uri, source, None)

@@ -1,11 +1,11 @@
 use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
-    Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Enum, Expr, For,
-    FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Hir, If, Index, List, Loop,
-    Map, Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Struct,
-    StructLiteral, Type, TypeDef, TypeId, Unary, UnaryOp, VarDecl, VarId, Variant, VariantLiteral,
-    While,
+    Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Enum, Expr,
+    Field, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Hir, If, Index,
+    List, Loop, Map, Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt,
+    Struct, StructLiteral, Type, TypeDef, TypeId, Unary, UnaryOp, VarDecl, VarId, Variant,
+    VariantLiteral, While,
 };
 
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_comma_separated};
@@ -43,8 +43,7 @@ enum Ownership {
 
 use Ownership::*;
 
-// TODO: return (Option<TypedHir<'a>>, Vec<Error>) instead because the TypedHir may be recoverable on error
-pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> Result<TypedHir, Vec<Error>> {
+pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Vec<Error>) {
     ctx.with(|| {
         let vars = hir
             .vars
@@ -91,16 +90,17 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> Result<TypedHir, Vec<
             }
             (checker.errors, checker.vars)
         };
-        if !errors.is_empty() {
-            return Err(errors.into_inner());
-        }
-        debug_assert!(vars.iter().all(|var| { var.r#type != Type::UNKNOWN }));
-        Ok(TypedHir {
-            vars,
-            stmts: hir.stmts,
-            funcs: hir.funcs,
-            types: hir.types,
-        })
+        let errors = errors.into_inner();
+        debug_assert!(!errors.is_empty() || vars.iter().all(|var| { var.r#type != Type::UNKNOWN }));
+        (
+            errors.is_empty().then_some(TypedHir {
+                vars,
+                stmts: hir.stmts,
+                funcs: hir.funcs,
+                types: hir.types,
+            }),
+            errors,
+        )
     })
 }
 

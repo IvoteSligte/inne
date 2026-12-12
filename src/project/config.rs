@@ -51,8 +51,8 @@ type Error = ConfigParseError;
 
 pub struct Config {
     /// Package name.
-    name: String,
-    dependencies: Vec<Dependency>,
+    pub name: String,
+    pub dependencies: Vec<Dependency>,
 }
 
 impl Config {
@@ -66,14 +66,6 @@ impl Config {
             name: get_package_name(document.as_table())?,
             dependencies: get_dependencies(src, document.as_table())?,
         })
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn dependencies(&self) -> &[Dependency] {
-        &self.dependencies
     }
 }
 

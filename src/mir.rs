@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
 use crate::{
-    Context, Error, Errors, TypedHir, hir::TypeDef, typed_hir as thir, util::write_comma_separated,
+    Context, Error, Errors, TypedHir,
+    hir::{self, TypeDef},
+    typed_hir as thir,
+    util::write_comma_separated,
 };
 
 pub use crate::{
@@ -40,6 +43,30 @@ pub enum TypeInfo {
     },
 }
 
+// Requires an active context.
+impl From<&hir::TypeDef> for TypeInfo {
+    fn from(value: &hir::TypeDef) -> Self {
+        match value {
+            TypeDef::Struct(r#struct) => TypeInfo::Struct {
+                name: r#struct.name.0.to_string(),
+                field_names: r#struct
+                    .fields
+                    .iter()
+                    .map(|field| field.name.0.to_string())
+                    .collect(),
+            },
+            TypeDef::Enum(r#enum) => TypeInfo::Enum {
+                name: r#enum.name.0.to_string(),
+                variant_names: r#enum
+                    .variants
+                    .iter()
+                    .map(|variant| variant.name.0.to_string())
+                    .collect(),
+            },
+        }
+    }
+}
+
 macros::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub BlockId with Display
@@ -61,6 +88,7 @@ impl LocalId {
 #[derive(Debug, Clone)]
 pub struct Func {
     pub name: String,
+    /// Stack space (in number of values) used by this function.    
     pub stack_space: usize,
     /// The basic blocks of the function.
     /// This is always at least 1 because the function has a return block.
@@ -196,7 +224,7 @@ pub struct Stmt {
     pub op: Op,
 }
 
-pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> Result<Mir, Vec<Error>> {
+pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> (Option<Mir>, Vec<Error>) {
     ctx.with(|| Constructor::map_typed_hir(typed_hir))
 }
 
@@ -205,7 +233,7 @@ struct Constructor {
 }
 
 impl Constructor {
-    pub fn map_typed_hir(typed_hir: &TypedHir) -> Result<Mir, Vec<Error>> {
+    pub fn map_typed_hir(typed_hir: &TypedHir) -> (Option<Mir>, Vec<Error>) {
         let mut _self = Self {
             errors: Errors::new(),
         };
@@ -219,37 +247,20 @@ impl Constructor {
         builder.finish_block(Branch::Return);
         let main_func = builder.build();
 
-        if !_self.errors.is_empty() {
-            return Err(_self.errors.into_inner());
+        let errors = _self.errors.into_inner();
+        if !errors.is_empty() {
+            return (None, errors);
         }
-        let types = typed_hir
-            .types
-            .iter()
-            .map(|type_def| match type_def {
-                TypeDef::Struct(r#struct) => TypeInfo::Struct {
-                    name: r#struct.name.0.to_string(),
-                    field_names: r#struct
-                        .fields
-                        .iter()
-                        .map(|field| field.name.0.to_string())
-                        .collect(),
-                },
-                TypeDef::Enum(r#enum) => TypeInfo::Enum {
-                    name: r#enum.name.0.to_string(),
-                    variant_names: r#enum
-                        .variants
-                        .iter()
-                        .map(|variant| variant.name.0.to_string())
-                        .collect(),
-                },
-            })
-            .collect();
-        Ok(Mir {
-            types,
-            funcs,
-            stack_space: main_func.stack_space,
-            blocks: main_func.blocks,
-        })
+        let types = typed_hir.types.iter().map(TypeInfo::from).collect();
+        (
+            Some(Mir {
+                types,
+                funcs,
+                stack_space: main_func.stack_space,
+                blocks: main_func.blocks,
+            }),
+            errors,
+        )
     }
 
     fn map_func<'typed_hir>(&mut self, func: &'typed_hir thir::Func) -> Func {

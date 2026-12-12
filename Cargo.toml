@@ -11,6 +11,9 @@ error = { workspace = true }
 macros = { workspace = true }
 indentify = { workspace = true }
 toml_edit = "0.25.21"
+git2 = { version = "0.21.0", features = ["https"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
 
 [workspace]
 members = ["parser", "error", "format", "macros", "language-server"]
