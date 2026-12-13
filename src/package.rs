@@ -80,12 +80,56 @@ impl Package {
                     },
                 )
                 .collect();
+            let types = typed_hir
+                .types
+                .iter()
+                .map(|r#type| match r#type {
+                    typed_hir::TypeDef::Struct(typed_hir::Struct {
+                        id,
+                        source_id,
+                        name,
+                        generics,
+                        fields,
+                    }) => typed_hir::TypeDef::Struct(typed_hir::Struct {
+                        id: *id,
+                        source_id: *source_id,
+                        name: map_name(name),
+                        generics: generics.iter().map(&mut map_name).collect(),
+                        fields: fields
+                            .iter()
+                            .map(|typed_hir::Field { name, r#type }| typed_hir::Field {
+                                name: map_name(name),
+                                r#type: r#type.clone(),
+                            })
+                            .collect(),
+                    }),
+                    typed_hir::TypeDef::Enum(typed_hir::Enum {
+                        id,
+                        source_id,
+                        name,
+                        generics,
+                        variants,
+                    }) => typed_hir::TypeDef::Enum(typed_hir::Enum {
+                        id: *id,
+                        source_id: *source_id,
+                        name: map_name(name),
+                        generics: generics.iter().map(&mut map_name).collect(),
+                        variants: variants
+                            .iter()
+                            .map(|typed_hir::Variant { name, payload }| typed_hir::Variant {
+                                name: map_name(name),
+                                payload: payload.clone(),
+                            })
+                            .collect(),
+                    }),
+                })
+                .collect();
             Self {
                 ctx: Context { sources, symbols },
                 name,
                 mir,
                 func_signatures,
-                types: typed_hir.types.clone(),
+                types,
                 modules,
             }
         })
