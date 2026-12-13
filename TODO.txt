@@ -1,6 +1,5 @@
 language:
 - methods                       // low priority
-- library imports
 - type aliases                  // low priority
   - make 'string' an alias of 'list<char>'
 - pattern matching/destructuring
@@ -21,6 +20,8 @@ language:
   - float-to-integer: float(value)
 - lex other integer radixes // low priority
   - hexadecimal, binary, octal
+- custom destructors
+  - automatic dlclose, socket close, file close, etc
 
 tooling:
 - autocomplete
