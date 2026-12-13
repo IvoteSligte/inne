@@ -14,17 +14,9 @@ use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_co
 /// Contains type annotations for all function and variable definitions.
 #[derive(Clone)]
 pub struct TypedHir {
-    /// Essentially `HashMap<VarId, VarInfo>`, but all [DefId]`s are consecutive.
-    pub vars: Vec<VarInfo>,
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
     pub main_func_id: FuncId,
-}
-
-#[derive(Debug, Clone)]
-pub struct VarInfo {
-    pub name: Name,
-    pub r#type: Type,
 }
 
 #[derive(Clone, Copy)]
@@ -46,17 +38,7 @@ use Ownership::*;
 
 pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Vec<Error>) {
     ctx.with(|| {
-        let vars = hir
-            .vars
-            .into_iter()
-            .map(|name| {
-                VarInfo {
-                    name,
-                    r#type: Type::Nothing, // Default value
-                }
-            })
-            .collect();
-        let (errors, vars) = {
+        let errors = {
             // Workaround to make the Rust compiler understand that no component of function
             // is actually borrowed mutably and immutably at the same time.
             let (func_signatures, func_bodies) = hir
@@ -66,10 +48,10 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
                 .unzip::<_, _, Vec<_>, Vec<_>>();
             let mut checker = TypeChecker {
                 errors: Errors::new(),
-                vars,
                 func_signatures: &func_signatures,
                 current_func_signature: None,
                 current_generics: &[],
+                current_vars: Vec::new(),
                 types: &hir.types,
             };
             for signature in &func_signatures {
@@ -82,19 +64,30 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
                     // Already compiled, does not require checking.
                     FuncBody::Compiled(_) => continue,
                 };
-                checker.current_func_signature = Some(func_signature);
-                checker.with_generics(func_signature.generics, |checker| {
+                debug_assert!(checker.current_vars.is_empty());
+                checker
+                    .current_vars
+                    .extend((0..func_signature.num_locals).map(|_| Type::Nothing));
+                for param in func_signature.params {
+                    checker.current_vars[param.var_id.get()] = param.r#type.0.clone();
+                }
+                checker.with_func_signature(func_signature, |checker| {
                     checker.check_stmts(stmts);
                 });
-                checker.current_func_signature = None;
+                debug_assert!(
+                    !checker.errors.is_empty()
+                        || checker
+                            .current_vars
+                            .iter()
+                            .all(|var_type| { *var_type != Type::UNKNOWN })
+                );
+                checker.current_vars.clear();
             }
-            (checker.errors, checker.vars)
+            checker.errors
         };
         let errors = errors.into_inner();
-        debug_assert!(!errors.is_empty() || vars.iter().all(|var| { var.r#type != Type::UNKNOWN }));
         (
             errors.is_empty().then_some(TypedHir {
-                vars,
                 funcs: hir.funcs,
                 types: hir.types,
                 main_func_id: hir.main_func_id,
@@ -105,29 +98,32 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
 }
 
 struct TypeChecker<'hir> {
+    // --- Outputs ---
     errors: Errors,
-    vars: Vec<VarInfo>,
+
+    // --- Inputs ---
     func_signatures: &'hir [FuncSignature<'hir>],
+    types: &'hir [TypeDef],
+
+    // --- For the current function ---
     current_func_signature: Option<&'hir FuncSignature<'hir>>,
     current_generics: &'hir [Name],
-    types: &'hir [TypeDef],
+    current_vars: Vec<Type>,
 }
 
 impl<'hir> TypeChecker<'hir> {
     fn check_func_signature(&mut self, func: &'hir FuncSignature<'hir>) {
-        self.current_func_signature = Some(func);
-        self.with_generics(func.generics, |_self| {
+        self.with_func_signature(func, |_self| {
             let FuncSignature {
                 name,
                 generics,
                 params,
                 return_type,
+                num_locals: _,
             } = *func;
             let mut ambiguous_generics = vec![true; generics.len()];
             for param in params {
                 _self.check_type(&param.r#type);
-                _self.vars[param.var_id.get()].r#type = param.r#type.0.clone();
-
                 foreach_generic(&param.r#type.0, &mut |generic_id| {
                     // A generic that is used by a parameter is unambiguous because the passed argument determines its type.
                     ambiguous_generics[generic_id.get()] = false;
@@ -154,7 +150,6 @@ impl<'hir> TypeChecker<'hir> {
                 }
             }
         });
-        self.current_func_signature = None;
     }
 
     /// Checks the type definitions in the HIR.
@@ -185,7 +180,7 @@ impl<'hir> TypeChecker<'hir> {
                 value,
             }) => {
                 let r#type = self.check_expr(value, Owned);
-                self.vars[var_id.get()].r#type = r#type;
+                self.current_vars[var_id.get()] = r#type;
             }
             Stmt::Expr(expr) => {
                 self.check_expr(expr, DontCare);
@@ -303,7 +298,7 @@ impl<'hir> TypeChecker<'hir> {
                         Type::UNKNOWN
                     }
                 };
-                self.vars[var_id.get()].r#type = var_type;
+                self.current_vars[var_id.get()] = var_type;
                 self.check_stmts(body);
             }
             Stmt::While(While { cond, body }) => {
@@ -327,10 +322,7 @@ impl<'hir> TypeChecker<'hir> {
                     .as_mut()
                     .map(|value| self.check_expr(value, Owned))
                     .unwrap_or(Type::Nothing);
-                let expected_return_type = self
-                    .current_func_signature
-                    .map(|func| &func.return_type.0)
-                    .unwrap_or(&Type::Nothing);
+                let expected_return_type = &self.current_func_signature.unwrap().return_type.0;
                 if not_equal(&value_type, expected_return_type) {
                     // TODO: add function return type span as context
                     self.errors.add(
@@ -374,7 +366,7 @@ impl<'hir> TypeChecker<'hir> {
                     used_variants[index] = Some(name.1);
                     match payload {
                         Some((var_id, payload_name)) => {
-                            self.vars[var_id.get()].r#type = match variants[index]
+                            self.current_vars[var_id.get()] = match variants[index]
                                 .payload
                                 .as_ref()
                                 .map(|(r#type, _)| r#type.with_generics(generics))
@@ -453,7 +445,7 @@ impl<'hir> TypeChecker<'hir> {
             Expr::Index(index) => self.check_index((index, *span)),
             Expr::Member(member) => self.check_member((member, *span)),
             Expr::Var(var_id) => {
-                let r#type = self.vars[var_id.get()].r#type.clone();
+                let r#type = self.current_vars[var_id.get()].clone();
                 if !r#type.is_ref() {
                     *expr = Expr::VarRef(*var_id);
                     r#type.wrap_ref()
@@ -652,7 +644,7 @@ impl<'hir> TypeChecker<'hir> {
         if not_equal(&left_type, &right_type) {
             self.errors.add(
                 format!(
-                    "Both sides must be of the same type. Left is '{}' and right is '{}'",
+                    "Both sides must have the same type, but left is '{}' and right is '{}'",
                     self.display(&left_type),
                     self.display(&right_type)
                 ),
@@ -665,7 +657,7 @@ impl<'hir> TypeChecker<'hir> {
                 if not_equal(or_type, &Type::Int) {
                     self.errors.add(
                         format!(
-                            "Cannot apply arithmetic operator to values of type '{}'",
+                            "Cannot apply arithmetic operator to value of type '{}'",
                             self.display(&or_type)
                         ),
                         binary.op.1,
@@ -677,7 +669,7 @@ impl<'hir> TypeChecker<'hir> {
                 if not_equal(or_type, &Type::Int) {
                     self.errors.add(
                         format!(
-                            "Cannot apply comparison operator to values of type '{}'",
+                            "Cannot apply comparison operator to value of type '{}'",
                             self.display(&or_type)
                         ),
                         binary.op.1,
@@ -689,7 +681,7 @@ impl<'hir> TypeChecker<'hir> {
                 if not_equal(or_type, &Type::Bool) {
                     self.errors.add(
                         format!(
-                            "Cannot apply boolean operator to values of type '{}'",
+                            "Cannot apply boolean operator to value of type '{}'",
                             self.display(&or_type)
                         ),
                         binary.op.1,
@@ -920,6 +912,7 @@ impl<'hir> TypeChecker<'hir> {
             generics,
             params,
             return_type,
+            num_locals: _,
         } = &self.func_signatures[call.func_id.get()];
         let args = &mut call.args;
         if params.len() > args.len() {
@@ -1192,10 +1185,22 @@ impl<'hir> TypeChecker<'hir> {
         }
     }
 
-    fn with_generics<T>(&mut self, generics: &'hir [Name], func: impl FnOnce(&mut Self) -> T) -> T {
+    fn with_func_signature<T>(
+        &mut self,
+        func: &'hir FuncSignature<'hir>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        debug_assert!(self.current_func_signature.is_none());
+        self.current_func_signature = Some(func);
+        let value = self.with_generics(func.generics, f);
+        self.current_func_signature = None;
+        value
+    }
+
+    fn with_generics<T>(&mut self, generics: &'hir [Name], f: impl FnOnce(&mut Self) -> T) -> T {
         debug_assert!(self.current_generics.is_empty());
         self.current_generics = generics;
-        let value = func(self);
+        let value = f(self);
         self.current_generics = &[];
         value
     }

@@ -57,6 +57,7 @@ impl Package {
                          generics,
                          params,
                          return_type,
+                         num_locals,
                          ..
                      }| {
                         FuncSignature {
@@ -76,6 +77,7 @@ impl Package {
                                 .collect(),
                             // Types also stay the same.
                             return_type: return_type.clone(),
+                            num_locals: *num_locals,
                         }
                     },
                 )
@@ -139,7 +141,6 @@ impl Package {
         &self,
         ctx: &mut Context,
         modules: &mut Vec<hir::Module>,
-        vars: &mut Vec<hir::Name>,
         funcs: &mut Vec<hir::Func>,
         types: &mut Vec<hir::TypeDef>,
     ) {
@@ -186,11 +187,6 @@ impl Package {
                 ));
             }
         });
-        let mut add_var = |name| {
-            let id = hir::VarId(vars.len());
-            vars.push(name);
-            id
-        };
         let map_name = |name: &typed_hir::Name| {
             let (symbol_id, mut span) = *name;
             let symbol_id = symbol_map[symbol_id.get()];
@@ -228,6 +224,7 @@ impl Package {
                 generics,
                 params,
                 return_type,
+                num_locals,
             },
             mir_func,
         ) in std::iter::zip(&self.func_signatures, &self.mir.funcs)
@@ -241,11 +238,11 @@ impl Package {
                     .iter()
                     .map(
                         |typed_hir::Param {
-                             var_id: _,
+                             var_id,
                              name,
                              r#type,
                          }| hir::Param {
-                            var_id: add_var(*name),
+                            var_id: *var_id,
                             name: map_name(name),
                             r#type: map_type(r#type),
                         },
@@ -253,6 +250,7 @@ impl Package {
                     .collect(),
                 return_type: return_type.as_ref().map(map_type),
                 body: hir::FuncBody::Compiled(mir_func.clone()),
+                num_locals: *num_locals,
             });
         }
         for type_def in &self.types {
@@ -306,6 +304,7 @@ pub struct FuncSignature {
     pub generics: Vec<typed_hir::Name>,
     pub params: Vec<typed_hir::Param>,
     pub return_type: Option<Spanned<typed_hir::Type>>,
+    pub num_locals: usize,
 }
 
 pub struct Module {

@@ -48,6 +48,7 @@ pub fn func_find(func: &Func, f: &mut impl FnMut(Span, Id, bool)) {
         params,
         return_type,
         body,
+        num_locals: _,
     } = func;
     f(name.1, Id::Func(*id), true);
     generics_find(generics, f);

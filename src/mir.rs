@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub use crate::{
-    typed_hir::{FuncId, Struct, TypeId, VarId, VarInfo},
+    typed_hir::{FuncId, Struct, TypeId, VarId},
     value::Constant,
 };
 

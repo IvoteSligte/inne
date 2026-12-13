@@ -45,12 +45,6 @@ impl std::fmt::Display for Hir {
         // NOTE: Not sure why it doesn't work without the dyn conversion.
         let f: &mut dyn std::fmt::Write = &mut IndentWriter::new("    ", f);
         writeln!(f, "HIR:")?;
-        writeln!(f, "vars: {{{INDENT}")?;
-        for (i, (name, span)) in self.vars.iter().enumerate() {
-            writeln!(f, "_{i}: var {name} at {span};")?;
-        }
-        writeln!(f, "{DEDENT}}}")?;
-
         for Func {
             id,
             source_id: _,
@@ -58,6 +52,7 @@ impl std::fmt::Display for Hir {
             generics,
             params,
             return_type,
+            num_locals: _,
             body,
         } in &self.funcs
         {

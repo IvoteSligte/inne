@@ -44,10 +44,7 @@ impl FuncId {
 
 #[derive(Clone)]
 pub struct Hir {
-    // vars, funcs, and types should be ordered by their IDs (VarId, FuncId, TypeId)
-    //
-    /// Essentially `HashMap<DefId, DefInfo>`, but all [DefId]`s are consecutive.
-    pub vars: Vec<Name>,
+    // funcs and types are ordered by their IDs (VarId, FuncId, TypeId)
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
     pub main_func_id: FuncId,
@@ -78,6 +75,7 @@ pub struct Func {
     pub generics: Vec<Name>,
     pub params: Vec<Param>,
     pub return_type: Option<Spanned<Type>>,
+    pub num_locals: usize,
     pub body: FuncBody,
 }
 
@@ -111,6 +109,7 @@ impl Func {
                 generics: self.generics.as_slice(),
                 params: self.params.as_slice(),
                 return_type: self.return_type.as_ref().unwrap_or(&NOTHING_RETURN_TYPE),
+                num_locals: self.num_locals,
             },
             &self.body,
         )
@@ -123,6 +122,7 @@ impl Func {
                 generics: self.generics.as_slice(),
                 params: self.params.as_slice(),
                 return_type: self.return_type.as_ref().unwrap_or(&NOTHING_RETURN_TYPE),
+                num_locals: self.num_locals,
             },
             &mut self.body,
         )
@@ -135,6 +135,7 @@ pub struct FuncSignature<'hir> {
     pub generics: &'hir [Name],
     pub params: &'hir [Param],
     pub return_type: &'hir Spanned<Type>,
+    pub num_locals: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -562,7 +563,6 @@ impl<'ast> Module<'ast> {
 
 struct Constructor<'ast> {
     // -- Outputs --
-    vars: Vec<Name>,
     funcs: Vec<Func>,
     types: Vec<TypeDef>,
     next_func_index: usize,
@@ -578,6 +578,8 @@ struct Constructor<'ast> {
     func_map: FuncMap,
     /// The type map of the current module.
     type_map: TypeMap,
+    /// Spans of variables defined in the current function.
+    local_spans: Vec<Span>,
 
     generics: &'ast [Name],
     used_generics: Vec<bool>,
@@ -622,7 +624,6 @@ impl<'ast> Constructor<'ast> {
                 .collect::<Vec<_>>()
         );
         let mut _self = Self {
-            vars: Vec::new(),
             funcs: Vec::new(),
             types: Vec::new(),
             next_func_index: 0,
@@ -632,19 +633,14 @@ impl<'ast> Constructor<'ast> {
             source_id: SourceId::DEFAULT,
             func_map: HashMap::new(),
             type_map: HashMap::new(),
+            local_spans: Vec::new(),
             modules,
             generics: &[],
             used_generics: Vec::new(),
             scopes: Vec::new(),
         };
         for package in dependencies {
-            package.append_to_hir(
-                ctx,
-                &mut _self.modules,
-                &mut _self.vars,
-                &mut _self.funcs,
-                &mut _self.types,
-            );
+            package.append_to_hir(ctx, &mut _self.modules, &mut _self.funcs, &mut _self.types);
         }
         ctx.with(|| {
             for i in 0.._self.modules.len() {
@@ -663,7 +659,6 @@ impl<'ast> Constructor<'ast> {
             debug_assert_ne!(_self.main_func_id, FuncId::UNKNOWN);
             (
                 errors.is_empty().then_some(Hir {
-                    vars: _self.vars,
                     funcs: _self.funcs,
                     types: _self.types,
                     main_func_id: _self.main_func_id,
@@ -874,6 +869,7 @@ impl<'ast> Constructor<'ast> {
         let is_main_root = self.modules[index].is_root && !self.modules[index].is_dependency;
         self.swap_with_module(index);
 
+        debug_assert!(self.local_spans.is_empty());
         let stmts = self.map_scope(&self.modules[index].stmts);
         let func_id = FuncId(self.next_func_index);
         self.next_func_index += 1;
@@ -888,8 +884,10 @@ impl<'ast> Constructor<'ast> {
             generics: Vec::new(),
             params: Vec::new(),
             return_type: None,
+            num_locals: self.local_spans.len(),
             body: FuncBody::Normal(stmts),
         });
+        self.local_spans.clear();
 
         self.swap_with_module(index);
         self.scopes.clear();
@@ -983,6 +981,7 @@ impl<'ast> Constructor<'ast> {
                     let (id, _) = *self.func_map.get(&name.0).unwrap();
                     self.in_scope(|_self| {
                         _self.with_generics(generics, |_self| {
+                            let global_vars = std::mem::take(&mut _self.local_spans);
                             let params =
                                 params.iter().map(|param| _self.map_param(param)).collect();
                             let return_type =
@@ -995,8 +994,10 @@ impl<'ast> Constructor<'ast> {
                                 generics: generics.clone(),
                                 params,
                                 return_type,
+                                num_locals: _self.local_spans.len(),
                                 body: FuncBody::Normal(body),
                             });
+                            _self.local_spans = global_vars;
                         });
                     });
                     self.scopes = global_scopes;
@@ -1022,7 +1023,7 @@ impl<'ast> Constructor<'ast> {
                     let value = self.map_expr(value);
                     // The declaration should be added *after* the value is analyzed,
                     // to prevent cyclic variable definitions.
-                    let var_id = self.add_var(*name);
+                    let var_id = self.add_local(*name);
                     self.scopes.last_mut().unwrap().insert(name.0, var_id);
                     out_stmts.push(Stmt::VarDecl(VarDecl {
                         var_id,
@@ -1072,7 +1073,7 @@ impl<'ast> Constructor<'ast> {
                     out_stmts.push(Stmt::Match(Match { expr, arms }));
                 }
                 ast::Stmt::For(ast::For { var, iter, body }) => {
-                    let var_id = self.add_var(*var);
+                    let var_id = self.add_local(*var);
                     let iter = self.map_expr(iter);
                     self.in_scope(|_self| {
                         _self.scopes.last_mut().unwrap().insert(var.0, var_id);
@@ -1107,7 +1108,7 @@ impl<'ast> Constructor<'ast> {
 
     #[must_use]
     fn map_param(&mut self, param: &'ast ast::Param) -> Param {
-        let var_id = self.add_var(param.name);
+        let var_id = self.add_local(param.name);
         if let Some(prev_param_var_id) =
             self.scopes.last_mut().unwrap().insert(param.name.0, var_id)
         {
@@ -1118,7 +1119,7 @@ impl<'ast> Constructor<'ast> {
                 ),
                 param.name.1,
                 format!("Previously defined here:"),
-                self.vars[prev_param_var_id.get()].1,
+                self.local_spans[prev_param_var_id.get()],
             );
         }
         let (r#type, type_span) = self.map_type(&param.r#type);
@@ -1140,7 +1141,7 @@ impl<'ast> Constructor<'ast> {
                 variant_index: usize::MAX,
                 name: *name,
                 payload: payload.map(|name| {
-                    let var_id = self.add_var(name);
+                    let var_id = self.add_local(name);
                     self.scopes.last_mut().unwrap().insert(name.0, var_id);
                     (var_id, name)
                 }),
@@ -1524,9 +1525,9 @@ impl<'ast> Constructor<'ast> {
     }
 
     #[must_use]
-    fn add_var(&mut self, name: Name) -> VarId {
-        let id = VarId(self.vars.len());
-        self.vars.push(name);
+    fn add_local(&mut self, name: Name) -> VarId {
+        let id = VarId(self.local_spans.len());
+        self.local_spans.push(name.1);
         id
     }
 
