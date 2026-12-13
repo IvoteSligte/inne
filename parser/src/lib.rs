@@ -20,12 +20,17 @@ pub struct Span {
 }
 
 impl Span {
-    pub fn new(start: usize, end: usize, source_id: SourceId) -> Self {
+    pub const fn new(start: usize, end: usize, source_id: SourceId) -> Self {
         Self {
             start,
             end,
             source_id,
         }
+    }
+
+    /// Creates a [Span] that only has a source and no position.
+    pub const fn entire_source(source_id: SourceId) -> Self {
+        Self::new(0, 0, source_id)
     }
 
     pub fn union(self, other: Self) -> Self {
@@ -37,15 +42,19 @@ impl Span {
         }
     }
 
-    pub fn contains(&self, offset: usize) -> bool {
+    pub const fn contains(&self, offset: usize) -> bool {
         self.start <= offset && self.end > offset
     }
 
-    pub fn range(&self) -> std::ops::Range<usize> {
+    pub const fn range(&self) -> std::ops::Range<usize> {
         std::ops::Range {
             start: self.start,
             end: self.end,
         }
+    }
+
+    pub const fn is_entire_source(&self) -> bool {
+        self.start == 0 && self.end == 0
     }
 }
 

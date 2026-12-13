@@ -18,7 +18,7 @@ pub struct TypedHir {
     pub vars: Vec<VarInfo>,
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
-    pub stmts: Vec<Stmt>,
+    pub main_func_id: FuncId,
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +75,6 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
             for signature in &func_signatures {
                 checker.check_func_signature(signature);
             }
-            checker.check_stmts(&mut hir.stmts);
             checker.check_types();
             for (func_signature, func_body) in std::iter::zip(&func_signatures, func_bodies) {
                 let stmts = match func_body {
@@ -96,9 +95,9 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
         (
             errors.is_empty().then_some(TypedHir {
                 vars,
-                stmts: hir.stmts,
                 funcs: hir.funcs,
                 types: hir.types,
+                main_func_id: hir.main_func_id,
             }),
             errors,
         )

@@ -100,9 +100,6 @@ impl std::fmt::Display for Hir {
                 FuncBody::Compiled(_) => f.write_str(";")?,
             }
         }
-        for stmt in &self.stmts {
-            writeln!(f, "{stmt}")?;
-        }
         Ok(())
     }
 }

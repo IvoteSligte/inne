@@ -12,9 +12,6 @@ pub fn tokens_find(tokens: &[SpannedToken], offset: usize) -> Option<SpannedToke
 /// Returns a list of identifiers with their span, kind, and whether it is a definition or instance.
 pub fn extract_idents(hir: &Hir) -> Vec<(Span, Id, bool)> {
     let mut ids = Vec::new();
-    stmts_find(&hir.stmts, &mut |span, id, is_def| {
-        ids.push((span, id, is_def))
-    });
     hir.funcs
         .iter()
         .for_each(|func| func_find(func, &mut |span, id, is_def| ids.push((span, id, is_def))));

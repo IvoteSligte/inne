@@ -26,10 +26,7 @@ pub use crate::{
 pub struct Mir {
     pub types: Vec<TypeInfo>,
     pub funcs: Vec<Func>,
-    /// Stack space (in number of values) used by the global scope.
-    pub stack_space: usize,
-    /// Basic blocks in the global scope.
-    pub blocks: Vec<Block>,
+    pub main_func_id: FuncId,
 }
 
 pub enum TypeInfo {
@@ -242,11 +239,6 @@ impl Constructor {
             .iter()
             .map(|func| _self.map_func(func))
             .collect();
-        let mut builder = FuncBuilder::new(SymbolId::MAIN);
-        _self.map_scope(&typed_hir.stmts, None, &mut builder);
-        builder.finish_block(Branch::Return);
-        let main_func = builder.build();
-
         let errors = _self.errors.into_inner();
         if !errors.is_empty() {
             return (None, errors);
@@ -256,8 +248,7 @@ impl Constructor {
             Some(Mir {
                 types,
                 funcs,
-                stack_space: main_func.stack_space,
-                blocks: main_func.blocks,
+                main_func_id: typed_hir.main_func_id,
             }),
             errors,
         )
@@ -918,9 +909,6 @@ impl std::fmt::Display for Mir {
         writeln!(f, "MIR:")?;
         for func in &self.funcs {
             writeln!(f, "{func}")?;
-        }
-        for (i, block) in self.blocks.iter().enumerate() {
-            writeln!(f, "block {i}: {block}")?;
         }
         Ok(())
     }

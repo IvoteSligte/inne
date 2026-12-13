@@ -50,7 +50,7 @@ pub struct Hir {
     pub vars: Vec<Name>,
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
-    pub stmts: Vec<Stmt>,
+    pub main_func_id: FuncId,
 }
 
 #[derive(Clone)]
@@ -517,6 +517,8 @@ pub struct Module<'ast> {
     path: String,
     source_id: SourceId,
     stmts: &'ast [ast::Stmt],
+    /// `true` if this module is the root of its project.
+    /// This is also `true` for dependencies' roots.
     is_root: bool,
     is_dependency: bool,
     func_map: FuncMap,
@@ -565,6 +567,7 @@ struct Constructor<'ast> {
     types: Vec<TypeDef>,
     next_func_index: usize,
     next_type_index: usize,
+    main_func_id: FuncId,
     errors: Errors,
 
     // -- Temporaries --
@@ -599,7 +602,7 @@ impl<'ast> Constructor<'ast> {
                 .map(|(source, ast)| Module::new(source, ast))
                 .collect::<Vec<_>>()
         });
-        // Sort by 'is_dependency' so dependencies are always tried first.
+        // Sort by 'is_dependency' so imports always try dependencies first.
         modules.sort_by_key(|module| module.is_dependency);
         debug_assert!(
             modules
@@ -624,6 +627,7 @@ impl<'ast> Constructor<'ast> {
             types: Vec::new(),
             next_func_index: 0,
             next_type_index: 0,
+            main_func_id: FuncId::UNKNOWN,
             errors: Errors::new(),
             source_id: SourceId::DEFAULT,
             func_map: HashMap::new(),
@@ -652,20 +656,17 @@ impl<'ast> Constructor<'ast> {
             for i in 0.._self.modules.len() {
                 _self.add_module_type_defs(i);
             }
-            let mut root_stmts = Vec::new();
             for i in 0.._self.modules.len() {
-                let stmts = _self.map_module_stmts(i);
-                if _self.modules[i].is_root {
-                    root_stmts = stmts;
-                }
+                _self.map_module_stmts(i);
             }
             let errors = _self.errors.into_inner();
+            debug_assert_ne!(_self.main_func_id, FuncId::UNKNOWN);
             (
                 errors.is_empty().then_some(Hir {
                     vars: _self.vars,
                     funcs: _self.funcs,
                     types: _self.types,
-                    stmts: root_stmts,
+                    main_func_id: _self.main_func_id,
                 }),
                 errors,
             )
@@ -868,14 +869,30 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
     }
 
-    #[must_use]
-    fn map_module_stmts(&mut self, index: usize) -> Vec<Stmt> {
+    fn map_module_stmts(&mut self, index: usize) {
         debug_assert!(self.scopes.is_empty());
+        let is_main_root = self.modules[index].is_root && !self.modules[index].is_dependency;
         self.swap_with_module(index);
+
         let stmts = self.map_scope(&self.modules[index].stmts);
+        let func_id = FuncId(self.next_func_index);
+        self.next_func_index += 1;
+        if is_main_root {
+            self.main_func_id = func_id;
+        }
+        self.next_func_index += 1;
+        self.funcs.push(Func {
+            id: func_id,
+            source_id: self.source_id,
+            name: (SymbolId::MAIN, Span::entire_source(self.source_id)),
+            generics: Vec::new(),
+            params: Vec::new(),
+            return_type: None,
+            body: FuncBody::Normal(stmts),
+        });
+
         self.swap_with_module(index);
         self.scopes.clear();
-        stmts
     }
 
     fn swap_with_module(&mut self, index: usize) {

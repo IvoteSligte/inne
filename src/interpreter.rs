@@ -21,16 +21,16 @@ pub struct Interpreter<'ir> {
 
 impl<'ir> Interpreter<'ir> {
     pub fn run(mir: &'ir Mir) {
+        const INITIAL_CAPACITY: usize = 1000;
         let mut _self = Self {
             types: &mir.types,
             funcs: &mir.funcs,
-            stack: Vec::with_capacity(1000),
+            stack: (0..INITIAL_CAPACITY).map(|_| NOTHING).collect(),
             frame_start: 0,
-            frame_end: mir.stack_space,
+            frame_end: 1,
         };
-        // Reserve space on the stack for global variables (and "return value")
-        _self.stack.extend((0..mir.stack_space).map(|_| NOTHING));
-        _self.run_blocks(&mir.blocks);
+        // Index 0 on the stack is reserved for the return value of the main function (Nothing).
+        _self.call_func(mir.main_func_id, &[], 0);
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.    
@@ -150,34 +150,7 @@ impl<'ir> Interpreter<'ir> {
             },
             Op::Constant(value) => Value::from(value.clone()).into(),
             Op::Call { func_id, args } => {
-                // Push stack frame.
-                let func = &self.funcs[func_id.get()];
-                let prev_frame_start = self.frame_start;
-                let prev_frame_end = self.frame_end;
-                self.frame_start = self.frame_end;
-                self.frame_end = self.frame_start + func.stack_space;
-                if self.stack.len() < self.frame_end {
-                    self.stack
-                        .extend((self.stack.len()..self.frame_end).map(|_| NOTHING));
-                }
-                // Default-initialize return value
-                self.stack[self.frame_start] = NOTHING;
-                // Move arguments to function parameter slots
-                for (arg, i) in args.iter().zip(1..) {
-                    self.stack[self.frame_start + i] =
-                        std::mem::replace(&mut self.stack[prev_frame_start + arg.get()], NOTHING);
-                }
-                // Run function.
-                self.run_func(func);
-                // Move return value.
-                self.stack[prev_frame_start + stmt.local_id.get()] =
-                    std::mem::replace(&mut self.stack[self.frame_start], NOTHING);
-                // Pop stack frame.
-                self.frame_start = prev_frame_start;
-                self.frame_end = prev_frame_end;
-                self.stack[self.frame_end..]
-                    .iter_mut()
-                    .for_each(|item| *item = NOTHING);
+                self.call_func(*func_id, args, self.frame_start + stmt.local_id.get());
                 return; // The value is already on the stack.
             }
             Op::Print { args } => {
@@ -397,6 +370,38 @@ impl<'ir> Interpreter<'ir> {
             Op::Deref(local_id) => self.deref_ptr(*local_id).into(),
         };
         self.set_local(stmt.local_id, value_or_ptr);
+    }
+
+    /// `return_value_index` is the index on the stack at which to place the return value.
+    fn call_func(&mut self, func_id: FuncId, args: &[LocalId], return_value_index: usize) {
+        // Push stack frame.
+        let func = &self.funcs[func_id.get()];
+        let prev_frame_start = self.frame_start;
+        let prev_frame_end = self.frame_end;
+        self.frame_start = self.frame_end;
+        self.frame_end = self.frame_start + func.stack_space;
+        if self.stack.len() < self.frame_end {
+            self.stack
+                .extend((self.stack.len()..self.frame_end).map(|_| NOTHING));
+        }
+        // Default-initialize return value
+        self.stack[self.frame_start] = NOTHING;
+        // Move arguments to function parameter slots
+        for (arg, i) in args.iter().zip(1..) {
+            self.stack[self.frame_start + i] =
+                std::mem::replace(&mut self.stack[prev_frame_start + arg.get()], NOTHING);
+        }
+        // Run function.
+        self.run_func(func);
+        // Move return value.
+        self.stack[return_value_index] =
+            std::mem::replace(&mut self.stack[self.frame_start], NOTHING);
+        // Pop stack frame.
+        self.frame_start = prev_frame_start;
+        self.frame_end = prev_frame_end;
+        self.stack[self.frame_end..]
+            .iter_mut()
+            .for_each(|item| *item = NOTHING);
     }
 
     fn int_op(&self, binary: Binary, f: impl FnOnce(Int, Int) -> Int) -> ValueOrPtr {
