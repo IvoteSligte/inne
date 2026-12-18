@@ -97,15 +97,29 @@ fn get_string<'doc>(document: &'doc impl TableLike, key: &str) -> Result<(String
     Ok((name.value().clone(), span))
 }
 
-fn get_table<'doc, 'src>(table: &'doc impl TableLike, key: &str) -> Result<&'doc Table> {
-    let (item, span) = get_item(table, key)?;
+fn try_get_item<'doc, 'src>(
+    table: &'doc impl TableLike,
+    key: &str,
+) -> Option<(&'doc Item, Range<usize>)> {
+    table
+        .get_key_value(key)
+        .map(|(key, item)| (item, item.span().unwrap_or_else(|| key.span().unwrap())))
+}
+
+fn try_get_table<'doc, 'src>(
+    table: &'doc impl TableLike,
+    key: &str,
+) -> Result<Option<&'doc Table>> {
+    let Some((item, span)) = try_get_item(table, key) else {
+        return Ok(None);
+    };
     let Item::Table(table) = item else {
         return Err(Error::ExpectedTable {
             key: key.to_string(),
             span,
         });
     };
-    Ok(table)
+    Ok(Some(table))
 }
 
 #[must_use]
@@ -130,7 +144,9 @@ fn get_package_name<'doc>(table: &'doc impl TableLike) -> Result<String> {
 }
 
 fn get_dependencies<'doc>(src: &str, table: &'doc impl TableLike) -> Result<Vec<Dependency>> {
-    let table = get_table(table, "dependencies")?;
+    let Some(table) = try_get_table(table, "dependencies")? else {
+        return Ok(Vec::new());
+    };
     table
         .get_values()
         .into_iter()

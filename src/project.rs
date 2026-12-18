@@ -179,10 +179,34 @@ pub struct CompilationStateConfig {
 }
 
 impl CompilationStateConfig {
+    pub fn only_stage(stage: CompilationStage) -> Self {
+        let mut _self = Self {
+            final_stage: stage,
+            ..Default::default()
+        };
+        match stage {
+            CompilationStage::Sources => _self.keep_sources = true,
+            CompilationStage::Tokens => _self.keep_tokens = true,
+            CompilationStage::Ast => _self.keep_asts = true,
+            CompilationStage::Hir => _self.keep_hir = true,
+            CompilationStage::TypedHir => _self.keep_typed_hir = true,
+            CompilationStage::Mir => _self.keep_mir = true,
+        }
+        _self
+    }
+
     pub fn only_hir() -> Self {
         Self {
             keep_hir: true,
             final_stage: CompilationStage::Hir,
+            ..Default::default()
+        }
+    }
+
+    pub fn only_mir() -> Self {
+        Self {
+            keep_mir: true,
+            final_stage: CompilationStage::Mir,
             ..Default::default()
         }
     }
@@ -206,7 +230,7 @@ impl CompilationStateConfig {
     }
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
 pub enum CompilationStage {
     /// Read sources from disk without any compilation.
     #[default]

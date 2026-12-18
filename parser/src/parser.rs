@@ -334,12 +334,20 @@ impl<'parent> Parser<'parent> {
         }))
     }
 
-    fn var_decl(&mut self) -> Option<Stmt> {
+    fn global_def(&mut self) -> Option<Stmt> {
+        self.take_if_eq(Token::Global)?;
+        let name = self.must("global variable name", |s| s.ident())?;
+        self.must("=", |s| s.take_if_eq(Token::Eq))?;
+        let value = self.must("value", |s| s.expr())?;
+        Some(Stmt::Global(Global { name, value }))
+    }
+
+    fn var_def(&mut self) -> Option<Stmt> {
         self.take_if_eq(Token::Var)?;
         let name = self.must("variable name", |s| s.ident())?;
         self.must("=", |s| s.take_if_eq(Token::Eq))?;
         let value = self.must("value", |s| s.expr())?;
-        Some(Stmt::VarDecl(VarDecl { name, value }))
+        Some(Stmt::VarDef(VarDef { name, value }))
     }
 
     fn r#if(&mut self) -> Option<Stmt> {
@@ -457,7 +465,8 @@ impl<'parent> Parser<'parent> {
             .or_else(|| self.func())
             .or_else(|| self.r#struct())
             .or_else(|| self.r#enum())
-            .or_else(|| self.var_decl())
+            .or_else(|| self.global_def())
+            .or_else(|| self.var_def())
             .or_else(|| self.r#if())
             .or_else(|| self.r#match())
             .or_else(|| self.r#for())

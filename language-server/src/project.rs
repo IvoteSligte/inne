@@ -21,8 +21,12 @@ impl Project {
     }
 
     // FIXME: accessing by URI is ambiguous if relative URIs are allowed, so maybe prefer absolute paths?
-    pub fn get_file(&self, uri: &Uri) -> Option<&File> {
-        self.files.iter().find(|file| &file.uri == uri)
+    /// Returns the index of the file in the project and a reference to the file itself.
+    pub fn get_file(&self, uri: &Uri) -> Option<(usize, &File)> {
+        self.files
+            .iter()
+            .enumerate()
+            .find(|(_, file)| &file.uri == uri)
     }
 
     pub fn get_file_mut(&mut self, uri: &Uri) -> Option<&mut File> {
@@ -122,6 +126,6 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     uri.to_file_path().as_deref().map(Path::to_path_buf)
 }
 
-pub fn get_file<'p>(projects: &'p [Project], uri: &Uri) -> Option<&'p File> {
+pub fn get_file<'p>(projects: &'p [Project], uri: &Uri) -> Option<(usize, &'p File)> {
     projects.iter().find_map(|project| project.get_file(uri))
 }

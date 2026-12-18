@@ -102,12 +102,12 @@ impl std::fmt::Display for Hir {
 impl std::fmt::Display for Stmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Stmt::VarDecl(VarDecl {
-                var_id,
+            Stmt::VarDef(VarDef {
+                id,
                 name: (name, _),
                 value: (value, _),
             }) => {
-                write!(f, "var _{var_id} {name} = {value};")
+                write!(f, "var _{id} {name} = {value};")
             }
             Stmt::Expr((expr, _)) => write!(f, "{expr};"),
             Stmt::Assign(Assign {
@@ -175,23 +175,23 @@ impl std::fmt::Display for Expr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Expr::Binary(Binary { op, left, right }) => {
-                write!(f, "({} {} {})", left.0, op.0, right.0)?
+                write!(f, "({} {} {})", left.0, op.0, right.0)
             }
-            Expr::Unary(Unary { op, expr }) => write!(f, "({}{})", op.0, expr.0)?,
+            Expr::Unary(Unary { op, expr }) => write!(f, "({}{})", op.0, expr.0),
             Expr::Call(Call { name, args, .. }) => {
                 write!(f, "{}(", name.0)?;
                 write_comma_separated(f, args.iter().map(|(arg, _)| arg))?;
-                f.write_str(")")?;
+                f.write_str(")")
             }
             Expr::EmptyList(EmptyList { element_type }) => {
                 f.write_str("[<")?;
                 Display(&element_type.0).fmt(f)?;
-                f.write_str(">]")?;
+                f.write_str(">]")
             }
             Expr::List(List { elements }) => {
                 f.write_str("[")?;
                 write_comma_separated(f, elements.iter().map(|(elem, _)| elem))?;
-                f.write_str("]")?;
+                f.write_str("]")
             }
             Expr::EmptyMap(EmptyMap {
                 key_type,
@@ -201,12 +201,12 @@ impl std::fmt::Display for Expr {
                 Display(&key_type.0).fmt(f)?;
                 f.write_str(", ")?;
                 Display(&value_type.0).fmt(f)?;
-                f.write_str(">}")?;
+                f.write_str(">}")
             }
             Expr::Map(Map { pairs }) => {
                 f.write_str("{")?;
                 write_comma_separated(f, pairs.iter())?;
-                f.write_str("}")?;
+                f.write_str("}")
             }
             Expr::Index(Index { expr, index }) => {
                 f.write_str("(")?;
@@ -214,14 +214,15 @@ impl std::fmt::Display for Expr {
                 f.write_str("[")?;
                 index.0.fmt(f)?;
                 f.write_str("]")?;
-                f.write_str(")")?;
+                f.write_str(")")
             }
-            Expr::Range(Range { start, end }) => write!(f, "{}..{}", start.0, end.0)?,
-            Expr::Var(var_id) => write!(f, "_{var_id}")?,
-            Expr::Int(int) => write!(f, "{int}")?,
-            Expr::Bool(bool) => write!(f, "{bool}")?,
-            Expr::String(string) => write!(f, "{string:?}")?,
-            Expr::Char(char) => write!(f, "{char:?}")?,
+            Expr::Range(Range { start, end }) => write!(f, "{}..{}", start.0, end.0),
+            Expr::Var(id) => write!(f, "_{id}"),
+            Expr::Global(id) => write!(f, "g_{id}"),
+            Expr::Int(int) => write!(f, "{int}"),
+            Expr::Bool(bool) => write!(f, "{bool}"),
+            Expr::String(string) => write!(f, "{string:?}"),
+            Expr::Char(char) => write!(f, "{char:?}"),
             Expr::StructLiteral(StructLiteral {
                 type_id,
                 name,
@@ -230,7 +231,7 @@ impl std::fmt::Display for Expr {
                 write!(f, "_{type_id} {} ", name.0)?;
                 f.write_str("{")?;
                 write_comma_separated(f, fields.iter())?;
-                f.write_str("}")?;
+                f.write_str("}")
             }
             Expr::VariantLiteral(VariantLiteral {
                 type_id,
@@ -247,9 +248,10 @@ impl std::fmt::Display for Expr {
                 if let Some(payload) = payload {
                     write!(f, "({})", payload.0)?;
                 }
+                Ok(())
             }
             Expr::Member(Member { expr, member, .. }) => {
-                write!(f, "({}).{}", expr.0, member.0)?;
+                write!(f, "({}).{}", expr.0, member.0)
             }
             Expr::FormatString(FormatString { segments, end_text }) => {
                 f.write_str("\"")?;
@@ -258,13 +260,12 @@ impl std::fmt::Display for Expr {
                         .with_original(|original| write!(f, "{}{{{}}}", original, expr.0))?;
                 }
                 end_text.0.with_original(|original| f.write_str(original))?;
-                f.write_str("\"")?;
+                f.write_str("\"")
             }
             Expr::VarRef(_) | Expr::Deref(_) | Expr::Copy(_) => {
                 unreachable!("VarRef, Deref, and Copy are only generated in the Typed-HIR stage.")
             }
         }
-        Ok(())
     }
 }
 

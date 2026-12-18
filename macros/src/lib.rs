@@ -14,7 +14,7 @@ macro_rules! usize_newtype {
         pub struct $name(pub usize);
 
         impl $name {
-            pub fn get(self) -> usize {
+            pub const fn get(self) -> usize {
                 self.0
             }
         }

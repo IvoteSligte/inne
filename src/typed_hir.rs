@@ -2,10 +2,10 @@ use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
     Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Enum, Expr,
-    Field, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Hir, If, Index,
-    List, Loop, Map, Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt,
-    Struct, StructLiteral, Type, TypeDef, TypeId, Unary, UnaryOp, VarDecl, VarId, Variant,
-    VariantLiteral, While,
+    Field, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Global, GlobalId,
+    GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name, Pair, Param,
+    Pattern, Range, SpannedExpr, Stmt, Struct, StructLiteral, Type, TypeDef, TypeId, Unary,
+    UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
 };
 
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_comma_separated};
@@ -16,6 +16,7 @@ use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_co
 pub struct TypedHir {
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
+    pub globals: Vec<Global>,
     pub main_func_id: FuncId,
 }
 
@@ -41,23 +42,38 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
         let errors = {
             // Workaround to make the Rust compiler understand that no component of function
             // is actually borrowed mutably and immutably at the same time.
-            let (func_signatures, func_bodies) = hir
+            let (func_signatures, func_bodies): (Vec<_>, Vec<_>) = hir
                 .funcs
                 .iter_mut()
                 .map(|func| func.into_parts_mut())
-                .unzip::<_, _, Vec<_>, Vec<_>>();
+                .unzip();
             let mut checker = TypeChecker {
                 errors: Errors::new(),
                 func_signatures: &func_signatures,
+                types: &hir.types,
+                globals: Vec::new(),
                 current_func_signature: None,
                 current_generics: &[],
                 current_vars: Vec::new(),
-                types: &hir.types,
             };
             for signature in &func_signatures {
                 checker.check_func_signature(signature);
             }
             checker.check_types();
+            for global in &mut hir.globals {
+                match &mut global.value {
+                    hir::GlobalValue::Normal(value) => {
+                        global.r#type = checker.check_expr(value, Owned);
+                        checker.globals.push(&global.r#type);
+                    }
+                    hir::GlobalValue::Compiled => {
+                        debug_assert!(
+                            global.r#type != Type::Nothing && global.r#type != Type::UNKNOWN,
+                            "Compiled globals should have their types set"
+                        );
+                    }
+                }
+            }
             for (func_signature, func_body) in std::iter::zip(&func_signatures, func_bodies) {
                 let stmts = match func_body {
                     FuncBody::Normal(stmts) => stmts,
@@ -90,6 +106,7 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
             errors.is_empty().then_some(TypedHir {
                 funcs: hir.funcs,
                 types: hir.types,
+                globals: hir.globals,
                 main_func_id: hir.main_func_id,
             }),
             errors,
@@ -105,6 +122,11 @@ struct TypeChecker<'hir> {
     func_signatures: &'hir [FuncSignature<'hir>],
     types: &'hir [TypeDef],
 
+    // --- Globals ---
+    // Gradually filled as globals are type-checked.
+    // Full before functions are checked.
+    globals: Vec<&'hir Type>,
+
     // --- For the current function ---
     current_func_signature: Option<&'hir FuncSignature<'hir>>,
     current_generics: &'hir [Name],
@@ -115,7 +137,7 @@ impl<'hir> TypeChecker<'hir> {
     fn check_func_signature(&mut self, func: &'hir FuncSignature<'hir>) {
         self.with_func_signature(func, |_self| {
             let FuncSignature {
-                name,
+                name: _,
                 generics,
                 params,
                 return_type,
@@ -140,15 +162,6 @@ impl<'hir> TypeChecker<'hir> {
                     )
                 }
             });
-            if name.0 == SymbolId::MAIN {
-                if !params.is_empty() {
-                    _self.errors
-                        .add("The 'main' function may not have any parameters", name.1);
-                } else if not_equal(&return_type.0, &Type::Nothing) {
-                    _self.errors
-                        .add("The 'main' function may not return anything", name.1);
-                }
-            }
         });
     }
 
@@ -174,13 +187,9 @@ impl<'hir> TypeChecker<'hir> {
 
     fn check_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::VarDecl(VarDecl {
-                var_id,
-                name: _,
-                value,
-            }) => {
+            Stmt::VarDef(VarDef { id, name: _, value }) => {
                 let r#type = self.check_expr(value, Owned);
-                self.current_vars[var_id.get()] = r#type;
+                self.current_vars[id.get()] = r#type;
             }
             Stmt::Expr(expr) => {
                 self.check_expr(expr, DontCare);
@@ -444,15 +453,16 @@ impl<'hir> TypeChecker<'hir> {
             Expr::Map(map) => self.check_map((map, *span)),
             Expr::Index(index) => self.check_index((index, *span)),
             Expr::Member(member) => self.check_member((member, *span)),
-            Expr::Var(var_id) => {
-                let r#type = self.current_vars[var_id.get()].clone();
+            Expr::Var(id) => {
+                let r#type = self.current_vars[id.get()].clone();
                 if !r#type.is_ref() {
-                    *expr = Expr::VarRef(*var_id);
+                    *expr = Expr::VarRef(*id);
                     r#type.wrap_ref()
                 } else {
                     r#type
                 }
             }
+            Expr::Global(id) => self.globals[id.get()].clone(),
             Expr::Int(_) => Type::Int,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::string(),
@@ -1225,7 +1235,6 @@ impl<'hir> TypeChecker<'hir> {
                 let generic = def_generics[generic_id.get()];
                 if span == first_span {
                     self.errors.add_with_context(
-                        // TODO: change text 'argument'/'function' when enum/struct is used
                         format!(
                             "This {item_text} requires that generic '{}' of {def_text} '{}' is both '{}' and '{}'",
                             generic.0,
@@ -1234,7 +1243,7 @@ impl<'hir> TypeChecker<'hir> {
                             self.display(&r#type),
                         ),
                         *span,
-                        "Generic defined here:",
+                        "Generic defined here",
                         generic.1,
                     );
                 } else {
@@ -1248,8 +1257,8 @@ impl<'hir> TypeChecker<'hir> {
                         ),
                         *first_span,
                         vec![
-                            ("The other argument:".to_string(), *span),
-                            ("Generic defined here:".to_string(), generic.1)
+                            ("The other {item_text}".to_string(), *span),
+                            ("Generic defined here".to_string(), generic.1)
                         ],
                     );
                 }

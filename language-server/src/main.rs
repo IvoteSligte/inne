@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use diagnostics::extract_diagnostics;
-use inne::{Context, Source, SourceId, Span, Token};
+use inne::{Source, SourceId, Span, Token};
 use semantic_tokens::extract_semantic_tokens;
 use tokio::sync::RwLock;
 use tower_lsp_server::jsonrpc::{self, Result};
@@ -274,7 +274,7 @@ impl LanguageServer for Backend {
         eprintln!("Semantic tokens (full) requested.");
         let uri = &params.text_document.uri;
         let projects_guard = self.projects.read().await;
-        let Some(file) = get_file(&projects_guard, uri) else {
+        let Some((_, file)) = get_file(&projects_guard, uri) else {
             eprintln!("Semantic tokens: File '{}' is not open.", uri.as_str());
             return Ok(None); // TODO: file-not-open error
         };
@@ -305,7 +305,7 @@ impl LanguageServer for Backend {
         );
         let uri = &params.text_document.uri;
         let projects_guard = self.projects.read().await;
-        let Some(file) = get_file(&projects_guard, uri) else {
+        let Some((_, file)) = get_file(&projects_guard, uri) else {
             eprintln!("Semantic tokens: File '{}' is not open.", uri.as_str());
             return Ok(None); // TODO: file-not-open error
         };
@@ -343,7 +343,7 @@ impl LanguageServer for Backend {
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let projects = self.projects.read().await;
-        let file = get_file(&projects, &params.text_document.uri).unwrap();
+        let (_, file) = get_file(&projects, &params.text_document.uri).unwrap();
         let mut output = String::with_capacity(file.source.text.len());
         match format::format(file.source.text.clone(), &mut output) {
             Some(Ok(())) => Ok(Some(vec![TextEdit {
@@ -382,24 +382,43 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri;
         let position = params.position;
         let projects = self.projects.read().await;
-        let project = projects
+        let (project, file_index) = projects
             .iter()
-            .find(|project| project.get_file(&uri).is_some())
+            .find_map(|project| {
+                project
+                    .get_file(&uri)
+                    .map(|(file_index, _)| (project, file_index))
+            })
             .unwrap();
-        let file = get_file(&projects, &uri).unwrap();
+        let (_, file) = get_file(&projects, &uri).unwrap();
         let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("Document highlight: Invalid position {:?}", position);
             return Ok(None);
         };
-        let mut ctx = Context::new();
-        let source_id = ctx.sources.add(file.source.clone());
-        let (Some(tokens), _) = inne::lex(&mut ctx, source_id) else {
+        let (_ctx, Some(state)) = project.compile_to_state(inne::CompilationStateConfig {
+            keep_tokens: true,
+            keep_hir: true,
+            final_stage: inne::CompilationStage::Hir,
+            ..Default::default()
+        }) else {
             eprintln!(
-                "Document highlight: Failed to lex file '{}'",
+                "Document highlight: Failed to compile project of file '{}'",
                 file.source.path
             );
             return Ok(None);
         };
+        let Some(tokens_for_all_files) = state.tokens else {
+            eprintln!(
+                "Document highlight: Failed to tokenize file '{}'",
+                file.source.path
+            );
+            return Ok(None);
+        };
+        let tokens = tokens_for_all_files
+            .into_iter()
+            .skip(file_index)
+            .next()
+            .unwrap();
         let Some((token, span)) = search::tokens_find(&tokens, offset) else {
             // Valid, just no token under cursor.
             return Ok(None);
@@ -416,16 +435,13 @@ impl LanguageServer for Backend {
             // Valid, but currently only identifiers and keywords are highlighted.
             _ => return Ok(None),
         }
-        let (_ctx, Some(state)) =
-            project.compile_to_state(inne::CompilationStateConfig::only_hir())
-        else {
+        let Some(hir) = state.hir else {
             eprintln!(
                 "Document highlight: Failed to compile file '{}' to HIR",
                 file.source.path
             );
             return Ok(Some(highlights));
         };
-        let hir = state.hir.unwrap();
         let ids = search::extract_idents(&hir);
         if let Some((_, id, _)) = ids.iter().find(|(id_span, _, _)| *id_span == span) {
             for (other_span, other_id, _) in &ids {
@@ -454,7 +470,7 @@ impl LanguageServer for Backend {
             .iter()
             .find(|project| project.get_file(&uri).is_some())
             .unwrap();
-        let file = get_file(&projects, &uri).unwrap();
+        let (_, file) = get_file(&projects, &uri).unwrap();
         let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("References: Invalid position {:?}", position);
             // TODO: error
@@ -463,13 +479,19 @@ impl LanguageServer for Backend {
         let (ctx, Some(state)) = project.compile_to_state(inne::CompilationStateConfig::only_hir())
         else {
             eprintln!(
+                "Document highlight: Failed to compile project of file '{}'",
+                file.source.path
+            );
+            return Ok(None);
+        };
+        let Some(hir) = state.hir else {
+            eprintln!(
                 "References: Failed to compile file '{}' to HIR",
                 file.source.path
             );
             // TODO: error
             return Ok(None);
         };
-        let hir = state.hir.unwrap();
         let target_source_id = ctx.sources.find(&file.source.path).unwrap();
         let idents = search::extract_idents(&hir);
         let Some(&(_, ident_under_cursor, _)) = idents.iter().find(|(ident_span, _, _)| {

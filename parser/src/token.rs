@@ -7,6 +7,7 @@ pub enum Token {
     // Keywords
     Func,
     Var,
+    Global,
     If,
     Else,
     Match,
@@ -80,6 +81,7 @@ impl Token {
         matches!(
             self,
             Func | Var
+                | Global
                 | If
                 | Else
                 | Match
@@ -140,6 +142,7 @@ impl std::fmt::Display for Token {
         f.write_str(match self {
             Func => "func",
             Var => "var",
+            Global => "global",
             If => "if",
             Else => "else",
             Match => "match",

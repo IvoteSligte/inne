@@ -1,0 +1,4 @@
+
+global x = y
+global y = z
+global z = x

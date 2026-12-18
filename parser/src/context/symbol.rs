@@ -9,6 +9,7 @@ pub struct Symbols {
 
 impl Symbols {
     pub const BUILTIN: &[&str] = &[
+        "%init",
         "%main",
         "int",
         "bool",
@@ -78,19 +79,21 @@ macros::usize_newtype! {
 impl SymbolId {
     // These must be synchronized with Symbols::BUILTIN.
 
+    /// ID of the compiler-internal `%init` function.    
+    pub const INIT: Self = Self(0);
     /// ID of the compiler-internal `%main` function.
-    pub const MAIN: Self = Self(0);
-    pub const INT: Self = Self(1);
-    pub const BOOL: Self = Self(2);
-    pub const CHAR: Self = Self(3);
-    pub const STRING: Self = Self(4);
-    pub const LIST: Self = Self(5);
-    pub const MAP: Self = Self(6);
-    pub const PRINT: Self = Self(7);
-    pub const LEN: Self = Self(8);
-    pub const CONTAINS: Self = Self(9);
-    pub const PUSH: Self = Self(10);
-    pub const REMOVE_AT: Self = Self(11);
+    pub const MAIN: Self = Self(1);
+    pub const INT: Self = Self(2);
+    pub const BOOL: Self = Self(3);
+    pub const CHAR: Self = Self(4);
+    pub const STRING: Self = Self(5);
+    pub const LIST: Self = Self(6);
+    pub const MAP: Self = Self(7);
+    pub const PRINT: Self = Self(8);
+    pub const LEN: Self = Self(9);
+    pub const CONTAINS: Self = Self(10);
+    pub const PUSH: Self = Self(11);
+    pub const REMOVE_AT: Self = Self(12);
 
     /// Applies `f` to the string this symbol ID represents.
     ///

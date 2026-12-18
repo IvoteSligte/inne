@@ -1,0 +1,5 @@
+
+// Two cycles: a -> b -> c -> a, and b -> b
+global a = b
+global b = b + c
+global c = a

@@ -9,7 +9,6 @@ language:
   - var { x, y } = expr         // low priority
   - match primitive types       // low priority
   - match guards                // low priority
-- allow global code that does not depend on code from other files in the same project (to prevent cycles) // low priority
 - panic, assert                 // low priority
 - runtime out-of-bounds/overflow checks
   - stack traces
@@ -24,6 +23,9 @@ language:
   - automatic dlclose, socket close, file close, etc
 - build scripts
 - call code in dependencies' global scope
+- absolute imports for the current project (import /submodule/item)
+  - detect cycles
+  - error on imports from the current module
 
 tooling:
 - autocomplete
@@ -39,3 +41,4 @@ tooling:
 - formatter consistency tests
 - define comment syntax in LSP (if possible, otherwise in editor extensions)
 - lsp go-to-definition
+- CLI: `inne check` and `inne new`

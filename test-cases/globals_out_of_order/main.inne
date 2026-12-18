@@ -1,0 +1,10 @@
+
+global pi = 3141592
+global tau = 2 * pi
+
+func function() {
+     print("(In function) Pi = {pi}, Tau = {tau}")
+}
+
+print("(In global scope) Pi = {pi}, Tau = {tau}")
+function()

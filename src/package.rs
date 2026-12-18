@@ -1,6 +1,6 @@
-use crate::{Context, Mir, Source, SourceId, Spanned, Symbols, TypedHir, hir, typed_hir};
+use crate::{Context, Mir, Source, SourceId, Spanned, Symbols, TypedHir, hir, mir, typed_hir};
 
-// FIXME: this does not take into account module structure
+pub use crate::hir::{FuncId, GlobalId, TypeId};
 
 pub struct Package {
     pub ctx: Context,
@@ -8,7 +8,10 @@ pub struct Package {
     pub mir: Mir,
     pub func_signatures: Vec<FuncSignature>,
     pub types: Vec<typed_hir::TypeDef>,
+    pub globals: Vec<typed_hir::Global>,
     pub modules: Vec<Module>,
+    pub init_func_id: FuncId,
+    pub main_func_id: FuncId,
 }
 
 impl Package {
@@ -24,6 +27,7 @@ impl Package {
                 source_id,
                 func_map: hir::FuncMap::new(),
                 type_map: hir::TypeMap::new(),
+                global_map: hir::GlobalMap::new(),
             })
             .collect::<Vec<_>>();
 
@@ -39,8 +43,15 @@ impl Package {
                 .type_map
                 .insert(r#type.name().0, (r#type.id(), r#type.name().1));
         }
+        for global in &typed_hir.globals {
+            debug_assert_ne!(global.source_id, SourceId::DEFAULT);
+            modules[global.source_id.get()]
+                .global_map
+                .insert(global.name.0, (global.id, global.name.1));
+        }
         ctx.with(|| {
-            debug_assert_eq!(mir.funcs.len(), typed_hir.funcs.len());
+            // MIR has 1 extra function, since Typed-HIR doesn't have %init()
+            debug_assert_eq!(mir.funcs.len(), typed_hir.funcs.len() + 1);
 
             let mut map_name = |name: &typed_hir::Name| {
                 let (symbol_id, span) = *name;
@@ -126,12 +137,34 @@ impl Package {
                     }),
                 })
                 .collect();
+            let globals = typed_hir
+                .globals
+                .iter()
+                .map(
+                    |typed_hir::Global {
+                         id,
+                         source_id,
+                         name,
+                         value: _,
+                         r#type,
+                     }| hir::Global {
+                        id: *id,
+                        source_id: *source_id,
+                        name: map_name(name),
+                        value: hir::GlobalValue::Compiled,
+                        r#type: r#type.clone(),
+                    },
+                )
+                .collect();
             Self {
+                init_func_id: mir.init_func_id,
+                main_func_id: mir.main_func_id,
                 ctx: Context { sources, symbols },
                 name,
                 mir,
                 func_signatures,
                 types,
+                globals,
                 modules,
             }
         })
@@ -143,6 +176,7 @@ impl Package {
         modules: &mut Vec<hir::Module>,
         funcs: &mut Vec<hir::Func>,
         types: &mut Vec<hir::TypeDef>,
+        globals: &mut Vec<hir::Global>,
     ) {
         let symbol_map = self
             .ctx
@@ -178,12 +212,33 @@ impl Package {
                 source_id,
                 func_map,
                 type_map,
+                global_map,
             } in &self.modules
             {
                 modules.push(hir::Module::new_dependency(
                     map_source(*source_id),
-                    func_map.clone(),
-                    type_map.clone(),
+                    func_map
+                        .iter()
+                        .map(|(symbol_id, (func_id, span))| {
+                            // Since functions are appended, the FuncId needs to increase appropriately.
+                            let value = (FuncId(funcs.len() + func_id.get()), *span);
+                            (*symbol_id, value)
+                        })
+                        .collect(),
+                    type_map
+                        .iter()
+                        .map(|(symbol_id, (type_id, span))| {
+                            let value = (TypeId(types.len() + type_id.get()), *span);
+                            (*symbol_id, value)
+                        })
+                        .collect(),
+                    global_map
+                        .iter()
+                        .map(|(symbol_id, (global_id, span))| {
+                            let value = (GlobalId(globals.len() + global_id.get()), *span);
+                            (*symbol_id, value)
+                        })
+                        .collect(),
                 ));
             }
         });
@@ -211,7 +266,9 @@ impl Package {
             }
         }
         let type_id_offset = types.len();
-        let map_type = |r#type: &Spanned<typed_hir::Type>| {
+        let func_id_offset = funcs.len();
+        let global_id_offset = globals.len();
+        let map_spanned_type = |r#type: &Spanned<typed_hir::Type>| {
             let (mut r#type, mut span) = r#type.clone();
             map_type(&mut r#type, type_id_offset);
             span.source_id = map_source(span.source_id);
@@ -230,7 +287,7 @@ impl Package {
         ) in std::iter::zip(&self.func_signatures, &self.mir.funcs)
         {
             funcs.push(hir::Func {
-                id: hir::FuncId(funcs.len()),
+                id: FuncId(funcs.len()),
                 source_id: map_source(*source_id),
                 name: map_name(name),
                 generics: generics.iter().map(map_name).collect(),
@@ -244,12 +301,40 @@ impl Package {
                          }| hir::Param {
                             var_id: *var_id,
                             name: map_name(name),
-                            r#type: map_type(r#type),
+                            r#type: map_spanned_type(r#type),
                         },
                     )
                     .collect(),
-                return_type: return_type.as_ref().map(map_type),
-                body: hir::FuncBody::Compiled(mir_func.clone()),
+                return_type: return_type.as_ref().map(map_spanned_type),
+                body: hir::FuncBody::Compiled(mir::Func {
+                    name: mir_func.name.clone(),
+                    stack_space: mir_func.stack_space,
+                    blocks: mir_func
+                        .blocks
+                        .iter()
+                        .map(|block| mir::Block {
+                            stmts: block
+                                .stmts
+                                .iter()
+                                .map(|stmt| {
+                                    let mut stmt = stmt.clone();
+                                    match &mut stmt.op {
+                                        mir::Op::Call { func_id, .. } => {
+                                            *func_id = FuncId(func_id_offset + func_id.get());
+                                        }
+                                        mir::Op::AssignToGlobal { target: id, .. }
+                                        | mir::Op::Global(id) => {
+                                            *id = GlobalId(global_id_offset + id.get());
+                                        }
+                                        _ => {}
+                                    }
+                                    stmt
+                                })
+                                .collect(),
+                            branch: block.branch.clone(),
+                        })
+                        .collect(),
+                }),
                 num_locals: *num_locals,
             });
         }
@@ -262,7 +347,7 @@ impl Package {
                     generics,
                     fields,
                 }) => hir::TypeDef::Struct(hir::Struct {
-                    id: hir::TypeId(types.len()),
+                    id: TypeId(types.len()),
                     source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
@@ -270,7 +355,7 @@ impl Package {
                         .iter()
                         .map(|typed_hir::Field { name, r#type }| hir::Field {
                             name: map_name(name),
-                            r#type: map_type(r#type),
+                            r#type: map_spanned_type(r#type),
                         })
                         .collect(),
                 }),
@@ -281,7 +366,7 @@ impl Package {
                     generics,
                     variants,
                 }) => hir::TypeDef::Enum(hir::Enum {
-                    id: hir::TypeId(types.len()),
+                    id: TypeId(types.len()),
                     source_id: map_source(*source_id),
                     name: map_name(name),
                     generics: generics.iter().map(map_name).collect(),
@@ -289,11 +374,25 @@ impl Package {
                         .iter()
                         .map(|typed_hir::Variant { name, payload }| hir::Variant {
                             name: map_name(name),
-                            payload: payload.as_ref().map(map_type),
+                            payload: payload.as_ref().map(map_spanned_type),
                         })
                         .collect(),
                 }),
             });
+        }
+        for global in &self.globals {
+            let mut r#type = global.r#type.clone();
+            map_type(&mut r#type, type_id_offset);
+            globals.push(hir::Global {
+                id: hir::GlobalId(globals.len()),
+                source_id: map_source(global.source_id),
+                name: map_name(&global.name),
+                value: hir::GlobalValue::Compiled,
+                r#type,
+            });
+        }
+        if self.globals.len() > 0 {
+            todo!("make sure %init and %main of the package get called")
         }
     }
 }
@@ -311,4 +410,5 @@ pub struct Module {
     pub source_id: SourceId,
     pub func_map: hir::FuncMap,
     pub type_map: hir::TypeMap,
+    pub global_map: hir::GlobalMap,
 }

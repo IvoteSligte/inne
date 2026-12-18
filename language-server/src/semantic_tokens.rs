@@ -21,12 +21,17 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
     let mut semantic_tokens = ctx.with(|| {
         BTreeMap::from_iter(tokens.iter().filter_map(|(token, span)| {
             let token_type = match token {
-                Token::Ident(ident) => {
-                    match ident.with(|str| str.chars().any(char::is_uppercase)) {
-                        true => tt::TYPE,
-                        false => tt::VARIABLE,
+                Token::Ident(ident) => ident.with(|str| {
+                    if str.chars().any(char::is_uppercase) {
+                        if str.chars().any(char::is_lowercase) || str.len() == 1 && str != "N" {
+                            tt::TYPE
+                        } else {
+                            tt::NUMBER // constant
+                        }
+                    } else {
+                        tt::VARIABLE
                     }
-                } // default for identifiers
+                }), // default for identifiers
                 Token::Int(_) | Token::Bool(_) => tt::NUMBER,
                 Token::String(_)
                 | Token::StringStart(_)
@@ -126,8 +131,10 @@ impl Override<'_> {
                     }
                 }
             }
-            Stmt::VarDecl(VarDecl { name, value }) => {
-                self.set(tt::VARIABLE, name.1);
+            Stmt::Global(Global { name: _, value }) => {
+                self.expr(value);
+            }
+            Stmt::VarDef(VarDef { name: _, value }) => {
                 self.expr(value);
             }
             Stmt::Expr(expr) => self.expr(expr),
@@ -275,7 +282,7 @@ impl Override<'_> {
         self.0
             .range_mut(span.range())
             .for_each(|(_, (_, token_type))| {
-                if *token_type == tt::VARIABLE {
+                if *token_type == tt::VARIABLE || *token_type == tt::NUMBER {
                     // identifier
                     *token_type = tt::TYPE;
                 } else if *token_type == tt::OPERATOR {

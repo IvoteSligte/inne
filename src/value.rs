@@ -97,6 +97,7 @@ pub struct Enum {
     pub payload: Option<Value>,
 }
 
+#[derive(Debug)]
 pub enum ValueOrPtr {
     Value(Value),
     /// Pointer to a value on the stack.
@@ -123,6 +124,10 @@ pub enum ValueOrPtr {
 
 impl ValueOrPtr {
     pub const NOTHING: Self = Self::Value(Value::Nothing);
+
+    pub const fn is_nothing(&self) -> bool {
+        matches!(self, ValueOrPtr::Value(Value::Nothing))
+    }
 }
 
 impl From<Value> for ValueOrPtr {

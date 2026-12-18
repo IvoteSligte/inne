@@ -10,19 +10,24 @@ use crate::{
 
 pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
 
-pub mod display;
+mod cycle;
+mod display;
 
+use cycle::{CycleChecker, DefId, add_cycle_errors};
 pub(crate) use display::Display;
 
 // TODO: warn if expression used as statement does not have any side-effects
 // TODO: warn for unused expression return value
 // TODO: warn for unused functions and types
 // TODO: error message context for variable accessed from a different scope
-// TODO: split into true two-pass approach (function/type registration and "the rest")
 
 macros::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub VarId with Display
+}
+macros::usize_newtype! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub GlobalId with Display
 }
 macros::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -39,7 +44,12 @@ impl FuncId {
     pub const LEN: Self = Self(usize::MAX - 2);
     pub const CONTAINS: Self = Self(usize::MAX - 3);
     pub const PUSH: Self = Self(usize::MAX - 4);
-    pub const REMOVE_AT: Self = Self(usize::MAX - 6);
+    pub const REMOVE_AT: Self = Self(usize::MAX - 5);
+
+    pub const fn is_builtin(&self) -> bool {
+        // Assumes that REMOVE_AT is the builtin with the lowest internal value.
+        self.get() >= Self::REMOVE_AT.get()
+    }
 }
 
 #[derive(Clone)]
@@ -47,12 +57,13 @@ pub struct Hir {
     // funcs and types are ordered by their IDs (VarId, FuncId, TypeId)
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
+    pub globals: Vec<Global>,
     pub main_func_id: FuncId,
 }
 
 #[derive(Clone)]
 pub enum Stmt {
-    VarDecl(VarDecl),
+    VarDef(VarDef),
     Expr(SpannedExpr),
     Assign(Assign),
     If(If),
@@ -90,6 +101,24 @@ pub struct Param {
     pub var_id: VarId,
     pub name: Name,
     pub r#type: Spanned<Type>,
+}
+
+#[derive(Clone)]
+pub struct Global {
+    pub id: GlobalId,
+    pub source_id: SourceId,
+    pub name: Name,
+    pub value: GlobalValue,
+    /// Only set in Typed-HIR unless this global is from a compiled dependency
+    pub r#type: Type,
+}
+
+#[derive(Clone)]
+pub enum GlobalValue {
+    Normal(Spanned<Expr>),
+    /// Compiled globals have their values set in the %init function,
+    /// so they have no normal body.
+    Compiled,
 }
 
 const NOTHING_RETURN_TYPE: Spanned<Type> = (
@@ -292,8 +321,8 @@ impl Type {
 }
 
 #[derive(Clone)]
-pub struct VarDecl {
-    pub var_id: VarId,
+pub struct VarDef {
+    pub id: VarId,
     pub name: Name,
     pub value: SpannedExpr,
 }
@@ -313,6 +342,7 @@ pub enum Expr {
     Member(Member),
     Range(Range),
     Var(VarId),
+    Global(GlobalId),
     /// Only for Typed-HIR
     VarRef(VarId),
     Int(Int),
@@ -513,6 +543,8 @@ pub fn construct_hir<'ast>(
 pub type FuncMap = HashMap<SymbolId, (FuncId, Span)>;
 /// Maps a name to its ID and the definition's name's span.
 pub type TypeMap = HashMap<SymbolId, (TypeId, Span)>;
+/// Maps a name to its ID and the definition's name's span.
+pub type GlobalMap = HashMap<SymbolId, (GlobalId, Span)>;
 
 pub struct Module<'ast> {
     path: String,
@@ -524,6 +556,7 @@ pub struct Module<'ast> {
     is_dependency: bool,
     func_map: FuncMap,
     type_map: TypeMap,
+    global_map: GlobalMap,
 }
 
 impl<'ast> Module<'ast> {
@@ -535,12 +568,18 @@ impl<'ast> Module<'ast> {
             path,
             source_id,
             stmts: &ast.stmts,
-            func_map: HashMap::new(),
-            type_map: HashMap::new(),
+            func_map: FuncMap::new(),
+            type_map: TypeMap::new(),
+            global_map: GlobalMap::new(),
         }
     }
 
-    pub fn new_dependency(source_id: SourceId, func_map: FuncMap, type_map: TypeMap) -> Self {
+    pub fn new_dependency(
+        source_id: SourceId,
+        func_map: FuncMap,
+        type_map: TypeMap,
+        global_map: GlobalMap,
+    ) -> Self {
         let (path, is_root) = Self::module_path_from_source(source_id);
         Self {
             is_root,
@@ -550,7 +589,13 @@ impl<'ast> Module<'ast> {
             stmts: &[],
             func_map,
             type_map,
+            global_map,
         }
+    }
+
+    /// True if this module is the root of the current project.
+    pub const fn is_main_root(&self) -> bool {
+        self.is_root && !self.is_dependency
     }
 
     fn module_path_from_source(source_id: SourceId) -> (String, bool) {
@@ -565,25 +610,28 @@ struct Constructor<'ast> {
     // -- Outputs --
     funcs: Vec<Func>,
     types: Vec<TypeDef>,
+    globals: Vec<Global>,
     next_func_index: usize,
     next_type_index: usize,
+    next_global_index: usize,
     main_func_id: FuncId,
     errors: Errors,
 
     // -- Temporaries --
     modules: Vec<Module<'ast>>,
-    /// The ID of the current module/source.
+    // ---- For the current module ----
     source_id: SourceId,
-    /// The function map of the current module.
     func_map: FuncMap,
-    /// The type map of the current module.
     type_map: TypeMap,
+    global_map: GlobalMap,
+
     /// Spans of variables defined in the current function.
     local_spans: Vec<Span>,
 
     generics: &'ast [Name],
     used_generics: Vec<bool>,
-    scopes: Vec<HashMap<SymbolId, VarId>>,
+    scopes: Vec<HashMap<SymbolId, Spanned<VarId>>>,
+    cycle_checker: CycleChecker,
 }
 
 impl<'ast> Constructor<'ast> {
@@ -623,25 +671,32 @@ impl<'ast> Constructor<'ast> {
                 .map(|module| &module.path)
                 .collect::<Vec<_>>()
         );
+        let mut funcs = Vec::new();
+        let mut types = Vec::new();
+        let mut globals = Vec::new();
+        for package in dependencies {
+            package.append_to_hir(ctx, &mut modules, &mut funcs, &mut types, &mut globals);
+        }
         let mut _self = Self {
-            funcs: Vec::new(),
-            types: Vec::new(),
-            next_func_index: 0,
-            next_type_index: 0,
+            next_func_index: funcs.len(),
+            next_type_index: types.len(),
+            next_global_index: globals.len(),
+            modules,
+            funcs,
+            types,
+            globals,
             main_func_id: FuncId::UNKNOWN,
             errors: Errors::new(),
             source_id: SourceId::DEFAULT,
-            func_map: HashMap::new(),
-            type_map: HashMap::new(),
+            func_map: FuncMap::new(),
+            type_map: TypeMap::new(),
+            global_map: GlobalMap::new(),
             local_spans: Vec::new(),
-            modules,
             generics: &[],
             used_generics: Vec::new(),
             scopes: Vec::new(),
+            cycle_checker: CycleChecker::new(),
         };
-        for package in dependencies {
-            package.append_to_hir(ctx, &mut _self.modules, &mut _self.funcs, &mut _self.types);
-        }
         ctx.with(|| {
             for i in 0.._self.modules.len() {
                 _self.add_module_decls(i);
@@ -655,12 +710,21 @@ impl<'ast> Constructor<'ast> {
             for i in 0.._self.modules.len() {
                 _self.map_module_stmts(i);
             }
+            let (ordering, cycles) = _self
+                .cycle_checker
+                .into_canonical_ordering(&_self.funcs, &_self.globals);
+            if cycles.is_empty() {
+                reorder_globals(&mut _self.funcs, &mut _self.globals, ordering);
+            } else {
+                add_cycle_errors(&mut _self.errors, &_self.funcs, &_self.globals, cycles);
+            }
             let errors = _self.errors.into_inner();
             debug_assert_ne!(_self.main_func_id, FuncId::UNKNOWN);
             (
                 errors.is_empty().then_some(Hir {
                     funcs: _self.funcs,
                     types: _self.types,
+                    globals: _self.globals,
                     main_func_id: _self.main_func_id,
                 }),
                 errors,
@@ -673,6 +737,7 @@ impl<'ast> Constructor<'ast> {
     fn add_module_decls(&mut self, index: usize) {
         debug_assert!(self.func_map.is_empty());
         debug_assert!(self.type_map.is_empty());
+        debug_assert!(self.global_map.is_empty());
         debug_assert!(self.scopes.is_empty());
         self.swap_with_module(index);
         let Module {
@@ -684,8 +749,7 @@ impl<'ast> Constructor<'ast> {
 
         for stmt in stmts {
             match stmt {
-                ast::Stmt::Func(func) => {
-                    let name = func.name;
+                ast::Stmt::Func(ast::Func { name, .. }) => {
                     if let Some(&(_, prev_func_span)) = self.func_map.get(&name.0) {
                         self.errors.add_with_context(
                             format!(
@@ -699,24 +763,51 @@ impl<'ast> Constructor<'ast> {
                     } else {
                         let id = FuncId(self.next_func_index);
                         self.next_func_index += 1;
-                        self.func_map.insert(name.0, (id, func.name.1));
+                        self.func_map.insert(name.0, (id, name.1));
                     }
                 }
-                ast::Stmt::Struct(r#struct) => {
-                    self.add_type_to_map(r#struct.name);
+                ast::Stmt::Struct(ast::Struct { name, .. }) => {
+                    self.add_type_to_map(*name);
                 }
-                ast::Stmt::Enum(r#enum) => {
-                    self.add_type_to_map(r#enum.name);
+                ast::Stmt::Enum(ast::Enum { name, .. }) => {
+                    self.add_type_to_map(*name);
+                }
+                ast::Stmt::Global(ast::Global { name, .. }) => {
+                    if let Some(&(_, prev_global_span)) = self.global_map.get(&name.0) {
+                        self.errors.add_with_context(
+                            format!(
+                                "Global '{}' was already defined. Globals must have unique names.",
+                                name.0
+                            ),
+                            name.1,
+                            "Previously defined here:",
+                            prev_global_span,
+                        );
+                    } else {
+                        let id = GlobalId(self.next_global_index);
+                        self.next_global_index += 1;
+                        self.global_map.insert(name.0, (id, name.1));
+                    }
                 }
                 _ if !is_root => {
                     // TODO: better span
                     self.errors.add(
-                        format!("In files other than 'main.inne', only function, struct, and enum declarations are allowed."),
+                        format!(
+                            "In files other than 'main.inne', only function, struct, enum, and global definitions are allowed.",
+                        ),
                         Span::new(0, 0, source_id),
                     );
                 }
                 _ => {}
             }
+        }
+        if self.modules[index].is_main_root() {
+            // The %main function is added to self.funcs when the main module
+            // has been analyzed, and its ID should be calculated at the same time
+            // to keep IDs and self.funcs indices consistent.
+            let id = FuncId(self.next_func_index);
+            self.next_func_index += 1;
+            self.main_func_id = id;
         }
         debug_assert!(self.modules[index].func_map.is_empty());
         debug_assert!(self.modules[index].type_map.is_empty());
@@ -804,7 +895,7 @@ impl<'ast> Constructor<'ast> {
                             }
                         }
                     }
-                    let (type_id, _) = *self.type_map.get(&name.0).unwrap();
+                    let (type_id, _) = self.type_map[&name.0];
                     let fields = self.with_generics(generics, |_self| {
                         fields
                             .iter()
@@ -836,7 +927,7 @@ impl<'ast> Constructor<'ast> {
                             }
                         }
                     }
-                    let (type_id, _) = *self.type_map.get(&name.0).unwrap();
+                    let (type_id, _) = self.type_map[&name.0];
                     let variants = self.with_generics(generics, |_self| {
                         variants
                             .iter()
@@ -866,28 +957,24 @@ impl<'ast> Constructor<'ast> {
 
     fn map_module_stmts(&mut self, index: usize) {
         debug_assert!(self.scopes.is_empty());
-        let is_main_root = self.modules[index].is_root && !self.modules[index].is_dependency;
         self.swap_with_module(index);
 
         debug_assert!(self.local_spans.is_empty());
         let stmts = self.map_scope(&self.modules[index].stmts);
-        let func_id = FuncId(self.next_func_index);
-        self.next_func_index += 1;
-        if is_main_root {
-            self.main_func_id = func_id;
+        if self.modules[index].is_main_root() {
+            debug_assert_eq!(self.main_func_id.get(), self.funcs.len());
+            self.funcs.push(Func {
+                id: self.main_func_id,
+                source_id: self.source_id,
+                name: (SymbolId::MAIN, Span::entire_source(self.source_id)),
+                generics: Vec::new(),
+                params: Vec::new(),
+                return_type: None,
+                num_locals: self.local_spans.len(),
+                body: FuncBody::Normal(stmts),
+            });
+            self.local_spans.clear();
         }
-        self.next_func_index += 1;
-        self.funcs.push(Func {
-            id: func_id,
-            source_id: self.source_id,
-            name: (SymbolId::MAIN, Span::entire_source(self.source_id)),
-            generics: Vec::new(),
-            params: Vec::new(),
-            return_type: None,
-            num_locals: self.local_spans.len(),
-            body: FuncBody::Normal(stmts),
-        });
-        self.local_spans.clear();
 
         self.swap_with_module(index);
         self.scopes.clear();
@@ -896,6 +983,7 @@ impl<'ast> Constructor<'ast> {
     fn swap_with_module(&mut self, index: usize) {
         std::mem::swap(&mut self.modules[index].func_map, &mut self.func_map);
         std::mem::swap(&mut self.modules[index].type_map, &mut self.type_map);
+        std::mem::swap(&mut self.modules[index].global_map, &mut self.global_map);
         std::mem::swap(&mut self.modules[index].source_id, &mut self.source_id);
     }
 
@@ -960,9 +1048,9 @@ impl<'ast> Constructor<'ast> {
                     body,
                 }) => {
                     if self.scopes.len() > 1 {
-                        // TODO: add outer function as context
+                        // TODO: add outer function (if any) as context
                         self.errors.add(
-                            "Functions cannot not be defined inside other functions.",
+                            "Functions cannot be defined inside braced blocks or other functions.",
                             name.1,
                         );
                         continue;
@@ -970,15 +1058,20 @@ impl<'ast> Constructor<'ast> {
                     for (i, param) in params.iter().enumerate() {
                         for other_param in &params[i + 1..] {
                             if param.name.0 == other_param.name.0 {
-                                self.errors.add("This parameter name was already used. Parameters must have unique names.", other_param.name.1);
+                                self.errors.add(
+                                    "This parameter name was already used. Parameters must have unique names.",
+                                    other_param.name.1,
+                                );
                                 break;
                             }
                         }
                     }
+                    // Get ID of function using previously registered mapping.
+                    let (id, _) = self.func_map[&name.0];
+                    self.cycle_checker.set_current_def(DefId::Func(id));
+
                     // Functions cannot access variables in the global scope.
                     let global_scopes = std::mem::take(&mut self.scopes);
-                    // Get ID of function using previously registered mapping.
-                    let (id, _) = *self.func_map.get(&name.0).unwrap();
                     self.in_scope(|_self| {
                         _self.with_generics(generics, |_self| {
                             let global_vars = std::mem::take(&mut _self.local_spans);
@@ -1001,32 +1094,61 @@ impl<'ast> Constructor<'ast> {
                         });
                     });
                     self.scopes = global_scopes;
+                    self.cycle_checker.clear_current_def();
                 }
                 ast::Stmt::Struct(ast::Struct { name, .. })
                 | ast::Stmt::Enum(ast::Enum { name, .. }) => {
                     if self.scopes.len() > 1 {
-                        // TODO: add outer function as context
-                        self.errors
-                            .add("Types cannot not be defined inside functions.", name.1);
+                        // TODO: add outer function (if any) as context
+                        self.errors.add(
+                            "Types cannot be defined inside braced blocks or functions.",
+                            name.1,
+                        );
                         continue;
                     }
                 }
                 ast::Stmt::Import(ast::Import { path }) => {
                     if self.scopes.len() > 1 {
-                        // TODO: add outer function as context
-                        self.errors
-                            .add("Imports cannot be used inside functions.", path.1);
+                        // TODO: add outer function (if any) as context
+                        self.errors.add(
+                            "Imports cannot be used inside braced blocks or functions.",
+                            path.1,
+                        );
                         continue;
                     }
                 }
-                ast::Stmt::VarDecl(ast::VarDecl { name, value }) => {
+                ast::Stmt::Global(ast::Global { name, value }) => {
+                    if self.scopes.len() > 1 {
+                        // TODO: add outer function (if any) as context
+                        self.errors.add(
+                            "Globals cannot be defined inside braced blocks or functions.",
+                            name.1,
+                        );
+                        continue;
+                    }
+                    // TODO: force globals to be placed before variable declarations (and other normal statements)
+                    //       so that globals cannot depend on variables (which would be a pain for cycle analysis because of mutability)
+
+                    let (id, _) = self.global_map[&name.0];
+                    self.cycle_checker.set_current_def(DefId::Global(id));
+
+                    let value = self.map_expr(value);
+                    self.globals.push(Global {
+                        id,
+                        source_id: self.source_id,
+                        name: *name,
+                        value: GlobalValue::Normal(value),
+                        r#type: Type::Nothing, // default
+                    });
+                    self.cycle_checker.clear_current_def();
+                }
+                ast::Stmt::VarDef(ast::VarDef { name, value }) => {
                     let value = self.map_expr(value);
                     // The declaration should be added *after* the value is analyzed,
                     // to prevent cyclic variable definitions.
-                    let var_id = self.add_local(*name);
-                    self.scopes.last_mut().unwrap().insert(name.0, var_id);
-                    out_stmts.push(Stmt::VarDecl(VarDecl {
-                        var_id,
+                    let (id, _) = self.add_local(*name);
+                    out_stmts.push(Stmt::VarDef(VarDef {
+                        id,
                         name: *name,
                         value,
                     }));
@@ -1073,10 +1195,9 @@ impl<'ast> Constructor<'ast> {
                     out_stmts.push(Stmt::Match(Match { expr, arms }));
                 }
                 ast::Stmt::For(ast::For { var, iter, body }) => {
-                    let var_id = self.add_local(*var);
                     let iter = self.map_expr(iter);
                     self.in_scope(|_self| {
-                        _self.scopes.last_mut().unwrap().insert(var.0, var_id);
+                        let (var_id, _) = _self.add_local(*var);
                         let body = _self.map_stmts(body);
                         out_stmts.push(Stmt::For(For {
                             var_id,
@@ -1108,10 +1229,8 @@ impl<'ast> Constructor<'ast> {
 
     #[must_use]
     fn map_param(&mut self, param: &'ast ast::Param) -> Param {
-        let var_id = self.add_local(param.name);
-        if let Some(prev_param_var_id) =
-            self.scopes.last_mut().unwrap().insert(param.name.0, var_id)
-        {
+        let (var_id, maybe_prev_param_var_id) = self.add_local(param.name);
+        if let Some(prev_param_var_id) = maybe_prev_param_var_id {
             self.errors.add_with_context(
                 format!(
                     "Parameter '{}' was already defined. Parameters must have unique names.",
@@ -1141,8 +1260,7 @@ impl<'ast> Constructor<'ast> {
                 variant_index: usize::MAX,
                 name: *name,
                 payload: payload.map(|name| {
-                    let var_id = self.add_local(name);
-                    self.scopes.last_mut().unwrap().insert(name.0, var_id);
+                    let (var_id, _) = self.add_local(name);
                     (var_id, name)
                 }),
             },
@@ -1163,7 +1281,7 @@ impl<'ast> Constructor<'ast> {
             }),
             ast::Expr::Call(ast::Call { name, args }) => {
                 let func_id = match self.func_map.get(&name.0) {
-                    Some(&(func_id, _)) => func_id,
+                    Some((func_id, _)) => *func_id,
                     None if name.0 == SymbolId::PRINT => FuncId::PRINT,
                     None if name.0 == SymbolId::LEN => FuncId::LEN,
                     None if name.0 == SymbolId::CONTAINS => FuncId::CONTAINS,
@@ -1177,6 +1295,7 @@ impl<'ast> Constructor<'ast> {
                         FuncId::UNKNOWN
                     }
                 };
+                self.cycle_checker.link_to(DefId::Func(func_id));
                 Expr::Call(Call {
                     name: *name,
                     func_id,
@@ -1364,9 +1483,14 @@ impl<'ast> Constructor<'ast> {
             }),
             ast::Expr::Var(name) => {
                 match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
-                    Some(&var_id) => Expr::Var(var_id),
+                    Some((id, _)) => Expr::Var(*id),
+                    None if let Some((id, _)) = self.global_map.get(name) => {
+                        self.cycle_checker.link_to(DefId::Global(*id));
+                        Expr::Global(GlobalId(id.get()))
+                    }
                     None => {
-                        // TODO: add context if variable is defined as function or in global scope
+                        // TODO: add context if variable is defined in a different namespace (e.g. as a type or function)
+                        // TODO: add context if variable is a non-const var in the global scope
                         // TODO: add similarly named variables as context
                         self.errors
                             .add(format!("Unknown variable '{}'", name), *span);
@@ -1525,10 +1649,11 @@ impl<'ast> Constructor<'ast> {
     }
 
     #[must_use]
-    fn add_local(&mut self, name: Name) -> VarId {
+    fn add_local(&mut self, name: Name) -> (VarId, Option<VarId>) {
         let id = VarId(self.local_spans.len());
         self.local_spans.push(name.1);
-        id
+        let prev = self.scopes.last_mut().unwrap().insert(name.0, (id, name.1));
+        (id, prev.map(|(id, _)| id))
     }
 
     #[must_use]
@@ -1595,5 +1720,153 @@ impl<'ast> Constructor<'ast> {
                 Ok(module)
             },
         )
+    }
+}
+
+fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: Vec<GlobalId>) {
+    // NOTE: Cycle detection only needs to apply to the current package, not dependencies.
+    // The current implementation does apply it to dependencies (even though it does nothing),
+    // which is why it needs to reorder everything.
+
+    debug_assert_eq!(ordering.len(), globals.len());
+    let mut mapping = (0..ordering.len()).map(GlobalId).collect::<Vec<_>>();
+    mapping.sort_unstable_by_key(|id| ordering[id.get()]);
+    debug_assert!(
+        (0..ordering.len()).all(|i| ordering[mapping[i].get()] == GlobalId(i)),
+        "Global ordering does not contain all elements"
+    );
+    let reorder_expr = |expr: &mut Spanned<Expr>| {
+        on_expr(expr, &|(expr, _): &mut Spanned<Expr>| match expr {
+            Expr::Global(id) => *id = mapping[id.get()],
+            _ => {}
+        })
+    };
+    for global in &mut *globals {
+        global.id = mapping[global.id.get()];
+        match &mut global.value {
+            GlobalValue::Normal(value) => reorder_expr(value),
+            GlobalValue::Compiled => {}
+        }
+    }
+    for func in funcs {
+        match &mut func.body {
+            FuncBody::Normal(stmts) => {
+                for stmt in stmts {
+                    on_stmt(stmt, &|_| {}, &reorder_expr);
+                }
+            }
+            FuncBody::Compiled(func) => {
+                #[cfg(debug_assertions)]
+                for block in &mut func.blocks {
+                    for stmt in &mut block.stmts {
+                        match &mut stmt.op {
+                            // NOTE: MIR should probably use the same GlobalId type as HIR,
+                            // but make sure to initialize globals first in the interpreter
+                            mir::Op::AssignToGlobal {
+                                target: id,
+                                value: _,
+                            }
+                            | mir::Op::Global(id) => {
+                                assert_eq!(
+                                    *id,
+                                    mapping[id.get()],
+                                    "Global reordering should not affect compiled dependencies"
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Reorder globals according to the updated IDs
+    globals.sort_by_key(|global| global.id);
+}
+
+fn on_stmt(stmt: &mut Stmt, f_stmt: &impl Fn(&mut Stmt), f_expr: &impl Fn(&mut Spanned<Expr>)) {
+    let on_stmts = |stmts: &mut [Stmt]| {
+        stmts
+            .iter_mut()
+            .for_each(|stmt| on_stmt(stmt, f_stmt, f_expr))
+    };
+    f_stmt(stmt);
+    match stmt {
+        Stmt::VarDef(var_def) => f_expr(&mut var_def.value),
+        Stmt::Expr(expr) => f_expr(expr),
+        Stmt::Assign(assign) => {
+            f_expr(&mut assign.target);
+            f_expr(&mut assign.value);
+        }
+        Stmt::If(r#if) => {
+            r#if.choices.iter_mut().for_each(|choice| {
+                f_expr(&mut choice.cond);
+                on_stmts(&mut choice.then);
+            });
+            if let Some(r#else) = &mut r#if.r#else {
+                on_stmts(r#else);
+            }
+        }
+        Stmt::Match(r#match) => {
+            f_expr(&mut r#match.expr);
+            r#match
+                .arms
+                .iter_mut()
+                .for_each(|arm| on_stmts(&mut arm.body));
+        }
+        Stmt::For(r#for) => {
+            f_expr(&mut r#for.iter);
+            on_stmts(&mut r#for.body);
+        }
+        Stmt::While(r#while) => {
+            f_expr(&mut r#while.cond);
+            on_stmts(&mut r#while.body);
+        }
+        Stmt::Loop(r#loop) => on_stmts(&mut r#loop.body),
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(_) => {}
+    }
+}
+
+fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
+    macro_rules! on_expr {
+        ($($expr:expr),*$(,)?) => {{
+            $(on_expr(&mut $expr, f));*
+        }};
+        (each $list:expr) => {
+            $list.iter_mut().for_each(|expr| on_expr(expr, f))
+        };
+    }
+    f(expr);
+    use Expr::*;
+    match &mut expr.0 {
+        Binary(binary) => {
+            on_expr!(binary.left, binary.right);
+        }
+        Unary(unary) => on_expr!(unary.expr),
+        Call(call) => on_expr!(each call.args),
+        List(list) => on_expr!(each list.elements),
+        Map(map) => map
+            .pairs
+            .iter_mut()
+            .for_each(|pair| on_expr!(pair.key, pair.value)),
+        StructLiteral(struct_literal) => struct_literal
+            .fields
+            .iter_mut()
+            .for_each(|field| on_expr!(&mut field.value)),
+        VariantLiteral(variant_literal) => {
+            if let Some(payload) = &mut variant_literal.payload {
+                on_expr!(*payload)
+            }
+        }
+        Index(index) => on_expr!(index.expr, index.index),
+        Member(member) => on_expr!(member.expr),
+        Range(range) => on_expr!(range.start, range.end),
+        FormatString(format_string) => format_string
+            .segments
+            .iter_mut()
+            .for_each(|(_, expr)| on_expr!(*expr)),
+        Int(_) | Bool(_) | Char(_) | String(_) | Var(_) | Global(_) | EmptyList(_)
+        | EmptyMap(_) => {}
+        VarRef(_) | Deref(_) | Copy(_) => unreachable!(),
     }
 }

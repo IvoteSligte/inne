@@ -13,7 +13,8 @@ pub enum Stmt {
     Func(Func),
     Struct(Struct),
     Enum(Enum),
-    VarDecl(VarDecl),
+    Global(Global),
+    VarDef(VarDef),
     Expr(SpannedExpr),
     Assign(Assign),
     If(If),
@@ -85,7 +86,13 @@ pub struct Variant {
 }
 
 #[derive(Debug, Clone)]
-pub struct VarDecl {
+pub struct Global {
+    pub name: Name,
+    pub value: SpannedExpr,
+}
+
+#[derive(Debug, Clone)]
+pub struct VarDef {
     pub name: Name,
     pub value: SpannedExpr,
 }

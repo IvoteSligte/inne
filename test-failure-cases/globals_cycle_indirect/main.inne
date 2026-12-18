@@ -1,0 +1,6 @@
+
+global glob = funk()
+
+func funk() {
+     var oops = glob
+}

@@ -7,7 +7,7 @@ The syntax is roughly based on Rust's. Statements are newline-delimited as in Go
 Example:
 
 ```
-var counter = 0
+global counter = 0
 
 func greet(name: string) {
     // Increment the global counter.
@@ -73,6 +73,24 @@ Non-empty map: `{key0: value0, key1: value1}`
 This means that all map values have known types and do not require type inference.
 
 Any type can be used as a key or value (e.g. `map[key]`).
+
+### Variables and Globals
+
+Regular variables, indicated by `var`, are local to the function they are defined in.
+
+Globals, indicated by `global`, can be accessed from inside any function and module, unlike variables.
+
+Example:
+```
+global ten = 10
+
+func one_hundred() {
+    var hundred = ten * ten
+    return hundred
+}
+
+var hundred = one_hundred()
+```
 
 ### Structs
 

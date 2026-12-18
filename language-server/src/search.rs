@@ -15,6 +15,9 @@ pub fn extract_idents(hir: &Hir) -> Vec<(Span, Id, bool)> {
     hir.funcs
         .iter()
         .for_each(|func| func_find(func, &mut |span, id, is_def| ids.push((span, id, is_def))));
+    hir.globals.iter().for_each(|global| {
+        global_find(global, &mut |span, id, is_def| ids.push((span, id, is_def)))
+    });
     hir.types.iter().for_each(|r#type| {
         type_def_find(r#type, &mut |span, id, is_def| ids.push((span, id, is_def)))
     });
@@ -24,6 +27,7 @@ pub fn extract_idents(hir: &Hir) -> Vec<(Span, Id, bool)> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Id {
     Var(VarId),
+    Global(GlobalId),
     Func(FuncId),
     TypeDef(TypeId),
     Field(usize),
@@ -66,6 +70,21 @@ pub fn func_find(func: &Func, f: &mut impl FnMut(Span, Id, bool)) {
     match body {
         FuncBody::Normal(stmts) => stmts_find(stmts, f),
         FuncBody::Compiled(_) => {}
+    }
+}
+
+pub fn global_find(global: &Global, f: &mut impl FnMut(Span, Id, bool)) {
+    let Global {
+        id,
+        source_id: _,
+        name,
+        value,
+        r#type: _, // Inferred, not in source-code, so not relevant for the search
+    } = global;
+    f(name.1, Id::Global(*id), true);
+    match value {
+        GlobalValue::Normal(value) => expr_find(value, f),
+        GlobalValue::Compiled => {}
     }
 }
 
@@ -151,7 +170,7 @@ pub fn stmts_find(stmts: &[Stmt], f: &mut impl FnMut(Span, Id, bool)) {
 
 pub fn stmt_find(stmt: &Stmt, f: &mut impl FnMut(Span, Id, bool)) {
     match stmt {
-        Stmt::VarDecl(var_decl) => f(var_decl.name.1, Id::Var(var_decl.var_id), true),
+        Stmt::VarDef(var_decl) => f(var_decl.name.1, Id::Var(var_decl.id), true),
         Stmt::Expr(expr) => expr_find(expr, f),
         Stmt::Assign(Assign {
             op: _,
@@ -271,8 +290,9 @@ pub fn expr_find_inner((expr, span): Spanned<&Expr>, f: &mut impl FnMut(Span, Id
             expr_find(start, f);
             expr_find(end, f)
         }
-        Expr::Var(var_id) => f(span, Id::Var(*var_id), false),
-        Expr::VarRef(var_id) => f(span, Id::Var(*var_id), false),
+        Expr::Var(id) => f(span, Id::Var(*id), false),
+        Expr::Global(id) => f(span, Id::Global(*id), false),
+        Expr::VarRef(id) => f(span, Id::Var(*id), false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::String(_) => {}
         Expr::FormatString(FormatString {
             segments,

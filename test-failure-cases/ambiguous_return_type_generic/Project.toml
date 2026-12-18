@@ -1,0 +1,4 @@
+name = "ambiguous_return_type_generic"
+
+[dependencies]
+

@@ -164,7 +164,8 @@ impl Format for Stmt {
             Func,
             Struct,
             Enum,
-            VarDecl,
+            Global,
+            VarDef,
             Assign,
             If,
             Match,
@@ -320,7 +321,18 @@ impl Format for Variant {
     }
 }
 
-impl Format for VarDecl {
+impl Format for Global {
+    fn fmt(&self, f: &mut Writer<'_>) -> Result {
+        f.put_keyword(Token::Global)?;
+        self.name.fmt(f)?;
+        f.put_space()?;
+        f.put(Token::Eq)?;
+        f.put_space()?;
+        self.value.fmt(f)
+    }
+}
+
+impl Format for VarDef {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Var)?;
         self.name.fmt(f)?;

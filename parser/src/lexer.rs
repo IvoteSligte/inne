@@ -270,6 +270,7 @@ impl<'src> Lexer<'src> {
     fn inne_keyword(&mut self) -> bool {
         self.keyword("func", Func)
             || self.keyword("var", Var)
+            || self.keyword("global", Global)
             || self.keyword("if", If)
             || self.keyword("else", Else)
             || self.keyword("match", Match)

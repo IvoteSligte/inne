@@ -1,0 +1,7 @@
+global NUMBER = 10
+
+func print_number() {
+    print("One hundred is exactly", NUMBER * NUMBER)
+}
+
+print_number()
