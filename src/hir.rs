@@ -686,6 +686,13 @@ impl<'ast> Constructor<'ast> {
                 &mut dependency_start_funcs,
             );
         }
+        let mut cycle_checker = CycleChecker::new();
+        for func in &funcs {
+            cycle_checker.add_def(DefId::Func(func.id));
+        }
+        for global in &globals {
+            cycle_checker.add_def(DefId::Global(global.id));
+        }
         let mut _self = Self {
             next_func_index: funcs.len(),
             next_type_index: types.len(),
@@ -704,7 +711,7 @@ impl<'ast> Constructor<'ast> {
             generics: &[],
             used_generics: Vec::new(),
             scopes: Vec::new(),
-            cycle_checker: CycleChecker::new(),
+            cycle_checker,
         };
         ctx.with(|| {
             for i in 0.._self.modules.len() {
@@ -723,7 +730,7 @@ impl<'ast> Constructor<'ast> {
                 .cycle_checker
                 .into_canonical_ordering(&_self.funcs, &_self.globals);
             if cycles.is_empty() {
-                reorder_globals(&mut _self.funcs, &mut _self.globals, ordering);
+                reorder_globals(&mut _self.funcs, &mut _self.globals, &ordering);
             } else {
                 add_cycle_errors(&mut _self.errors, &_self.funcs, &_self.globals, cycles);
             }
@@ -1733,12 +1740,12 @@ impl<'ast> Constructor<'ast> {
     }
 }
 
-fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: Vec<GlobalId>) {
+fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &[GlobalId]) {
     // NOTE: Cycle detection only needs to apply to the current package, not dependencies.
     // The current implementation does apply it to dependencies (even though it does nothing),
     // which is why it needs to reorder everything.
 
-    debug_assert_eq!(ordering.len(), globals.len());
+    debug_assert_eq!(globals.len(), ordering.len());
     let mut mapping = (0..ordering.len()).map(GlobalId).collect::<Vec<_>>();
     mapping.sort_unstable_by_key(|id| ordering[id.get()]);
     debug_assert!(

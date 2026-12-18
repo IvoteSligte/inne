@@ -394,9 +394,6 @@ impl Package {
                 r#type,
             });
         }
-        if self.globals.len() > 0 {
-            todo!("make sure %init and %main of the package get called")
-        }
     }
 }
 

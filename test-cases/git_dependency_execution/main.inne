@@ -1,0 +1,4 @@
+import dependency_execution/ONE_HUNDRED
+
+print("100 should have been printed by the dependency by now")
+print("This should be 100:", ONE_HUNDRED)

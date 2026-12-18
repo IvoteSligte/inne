@@ -51,6 +51,15 @@ impl CycleChecker {
         }
     }
 
+    pub fn add_def(&mut self, def_id: DefId) {
+        debug_assert!(!def_id.is_builtin());
+        let exists = self
+            .dependency_map
+            .insert(def_id, Default::default())
+            .is_some();
+        debug_assert!(!exists);
+    }
+
     pub fn set_current_def(&mut self, def_id: DefId) {
         debug_assert!(self.current_def_id.is_none());
         debug_assert!(!def_id.is_builtin());

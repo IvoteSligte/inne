@@ -407,6 +407,11 @@ pub fn for_each_project_in_folder(
             let Ok(entry) = result else {
                 continue;
             };
+            if entry.file_name() == OsStr::new(".git") {
+                // Prevent recursing into the .git folder, which does not break anything,
+                // but it is unnecessary.
+                continue;
+            }
             let metadata = entry.metadata()?;
             if &entry.file_name() == OsStr::new("Project.toml") && metadata.is_file() {
                 f(entry.path().parent().unwrap().canonicalize()?)?;
