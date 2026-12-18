@@ -22,10 +22,9 @@ mod display;
 
 pub struct Mir {
     pub types: Vec<TypeInfo>,
+    // The last function is the %start function, so the entrypoint of the program.
     pub funcs: Vec<Func>,
     pub num_globals: usize,
-    pub init_func_id: FuncId,
-    pub main_func_id: FuncId,
 }
 
 pub enum TypeInfo {
@@ -260,10 +259,13 @@ impl Constructor {
             .iter()
             .map(|func| _self.map_func(func))
             .collect::<Vec<_>>();
-        let init_func = _self.map_globals(&typed_hir.globals);
-        let init_func_id = FuncId(funcs.len());
-        funcs.push(init_func);
-
+        let start_func = _self.create_start_func(
+            &mut funcs,
+            &typed_hir.globals,
+            &typed_hir.dependency_start_funcs,
+            typed_hir.main_func_id,
+        );
+        funcs.push(start_func);
         let errors = _self.errors.into_inner();
         if !errors.is_empty() {
             return (None, errors);
@@ -274,11 +276,38 @@ impl Constructor {
                 types,
                 funcs,
                 num_globals: typed_hir.globals.len(),
-                init_func_id,
-                main_func_id: typed_hir.main_func_id,
             }),
             errors,
         )
+    }
+
+    fn create_start_func(
+        &mut self,
+        funcs: &mut Vec<Func>,
+        globals: &[thir::Global],
+        dependency_start_funcs: &[Func],
+        main_func_id: FuncId,
+    ) -> Func {
+        let mut builder = FuncBuilder::new(SymbolId::START, 0);
+        for func in dependency_start_funcs {
+            let func_id = FuncId(funcs.len());
+            funcs.push(func.clone());
+            let call_dependency_start = Op::Call {
+                func_id,
+                args: Vec::new(),
+            };
+            let _ = builder.push_op(call_dependency_start, New);
+        }
+        for global in globals {
+            self.map_global(global, &mut builder);
+        }
+        let call_main = Op::Call {
+            func_id: main_func_id,
+            args: Vec::new(),
+        };
+        let _ = builder.push_op(call_main, New);
+        builder.finish_block(Branch::Return);
+        builder.build()
     }
 
     fn map_func<'thir>(&mut self, func: &'thir thir::Func) -> Func {
@@ -292,27 +321,20 @@ impl Constructor {
         builder.build()
     }
 
-    fn map_globals(&mut self, globals: &[thir::Global]) -> Func {
-        let mut builder = FuncBuilder::new(SymbolId::INIT, 0);
-        // TODO: call %init and %main of dependencies
-
-        for global in globals {
-            match &global.value {
-                thir::GlobalValue::Normal(value) => {
-                    let value_id = self.map_expr(&value.0, New, &mut builder);
-                    let _ = builder.push_op(
-                        Op::AssignToGlobal {
-                            target: global.id,
-                            value: value_id,
-                        },
-                        New,
-                    );
-                }
-                thir::GlobalValue::Compiled => {}
+    fn map_global(&mut self, global: &thir::Global, builder: &mut FuncBuilder) {
+        match &global.value {
+            thir::GlobalValue::Normal(value) => {
+                let value_id = self.map_expr(&value.0, New, builder);
+                let _ = builder.push_op(
+                    Op::AssignToGlobal {
+                        target: global.id,
+                        value: value_id,
+                    },
+                    New,
+                );
             }
+            thir::GlobalValue::Compiled => {}
         }
-        builder.finish_block(Branch::Return);
-        builder.build()
     }
 
     /// `loop_block_ids` are the block IDs for statements to jump to on `(continue, break)`.

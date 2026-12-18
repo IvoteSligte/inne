@@ -8,7 +8,9 @@ pub use crate::hir::{
     UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
 };
 
-use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, util::write_comma_separated};
+use crate::{
+    Context, Error, Errors, Span, Spanned, SymbolId, hir, mir, util::write_comma_separated,
+};
 
 /// Type-checked high-level intermediate representation.
 /// Contains type annotations for all function and variable definitions.
@@ -17,6 +19,7 @@ pub struct TypedHir {
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
     pub globals: Vec<Global>,
+    pub dependency_start_funcs: Vec<mir::Func>,
     pub main_func_id: FuncId,
 }
 
@@ -107,6 +110,7 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
                 funcs: hir.funcs,
                 types: hir.types,
                 globals: hir.globals,
+                dependency_start_funcs: hir.dependency_start_funcs,
                 main_func_id: hir.main_func_id,
             }),
             errors,

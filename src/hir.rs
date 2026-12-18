@@ -58,6 +58,7 @@ pub struct Hir {
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
     pub globals: Vec<Global>,
+    pub dependency_start_funcs: Vec<mir::Func>,
     pub main_func_id: FuncId,
 }
 
@@ -674,8 +675,16 @@ impl<'ast> Constructor<'ast> {
         let mut funcs = Vec::new();
         let mut types = Vec::new();
         let mut globals = Vec::new();
+        let mut dependency_start_funcs = Vec::with_capacity(dependencies.len());
         for package in dependencies {
-            package.append_to_hir(ctx, &mut modules, &mut funcs, &mut types, &mut globals);
+            package.append_to_hir(
+                ctx,
+                &mut modules,
+                &mut funcs,
+                &mut types,
+                &mut globals,
+                &mut dependency_start_funcs,
+            );
         }
         let mut _self = Self {
             next_func_index: funcs.len(),
@@ -725,6 +734,7 @@ impl<'ast> Constructor<'ast> {
                     funcs: _self.funcs,
                     types: _self.types,
                     globals: _self.globals,
+                    dependency_start_funcs,
                     main_func_id: _self.main_func_id,
                 }),
                 errors,

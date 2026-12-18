@@ -10,8 +10,6 @@ pub struct Package {
     pub types: Vec<typed_hir::TypeDef>,
     pub globals: Vec<typed_hir::Global>,
     pub modules: Vec<Module>,
-    pub init_func_id: FuncId,
-    pub main_func_id: FuncId,
 }
 
 impl Package {
@@ -50,8 +48,8 @@ impl Package {
                 .insert(global.name.0, (global.id, global.name.1));
         }
         ctx.with(|| {
-            // MIR has 1 extra function, since Typed-HIR doesn't have %init()
-            debug_assert_eq!(mir.funcs.len(), typed_hir.funcs.len() + 1);
+            // MIR has *at least* 1 more function, since Typed-HIR doesn't have %start functions.
+            debug_assert!(mir.funcs.len() > typed_hir.funcs.len());
 
             let mut map_name = |name: &typed_hir::Name| {
                 let (symbol_id, span) = *name;
@@ -157,8 +155,6 @@ impl Package {
                 )
                 .collect();
             Self {
-                init_func_id: mir.init_func_id,
-                main_func_id: mir.main_func_id,
                 ctx: Context { sources, symbols },
                 name,
                 mir,
@@ -177,6 +173,7 @@ impl Package {
         funcs: &mut Vec<hir::Func>,
         types: &mut Vec<hir::TypeDef>,
         globals: &mut Vec<hir::Global>,
+        dependencies_start_funcs: &mut Vec<mir::Func>,
     ) {
         let symbol_map = self
             .ctx
@@ -274,6 +271,35 @@ impl Package {
             span.source_id = map_source(span.source_id);
             (r#type, span)
         };
+        let map_mir_func = |mir_func: &mir::Func| mir::Func {
+            name: mir_func.name.clone(),
+            stack_space: mir_func.stack_space,
+            blocks: mir_func
+                .blocks
+                .iter()
+                .map(|block| mir::Block {
+                    stmts: block
+                        .stmts
+                        .iter()
+                        .map(|stmt| {
+                            let mut stmt = stmt.clone();
+                            match &mut stmt.op {
+                                mir::Op::Call { func_id, .. } => {
+                                    *func_id = FuncId(func_id_offset + func_id.get());
+                                }
+                                mir::Op::AssignToGlobal { target: id, .. }
+                                | mir::Op::Global(id) => {
+                                    *id = GlobalId(global_id_offset + id.get());
+                                }
+                                _ => {}
+                            }
+                            stmt
+                        })
+                        .collect(),
+                    branch: block.branch.clone(),
+                })
+                .collect(),
+        };
         for (
             FuncSignature {
                 source_id,
@@ -306,37 +332,14 @@ impl Package {
                     )
                     .collect(),
                 return_type: return_type.as_ref().map(map_spanned_type),
-                body: hir::FuncBody::Compiled(mir::Func {
-                    name: mir_func.name.clone(),
-                    stack_space: mir_func.stack_space,
-                    blocks: mir_func
-                        .blocks
-                        .iter()
-                        .map(|block| mir::Block {
-                            stmts: block
-                                .stmts
-                                .iter()
-                                .map(|stmt| {
-                                    let mut stmt = stmt.clone();
-                                    match &mut stmt.op {
-                                        mir::Op::Call { func_id, .. } => {
-                                            *func_id = FuncId(func_id_offset + func_id.get());
-                                        }
-                                        mir::Op::AssignToGlobal { target: id, .. }
-                                        | mir::Op::Global(id) => {
-                                            *id = GlobalId(global_id_offset + id.get());
-                                        }
-                                        _ => {}
-                                    }
-                                    stmt
-                                })
-                                .collect(),
-                            branch: block.branch.clone(),
-                        })
-                        .collect(),
-                }),
+                body: hir::FuncBody::Compiled(map_mir_func(mir_func)),
                 num_locals: *num_locals,
             });
+        }
+        {
+            debug_assert_eq!(self.func_signatures.len() + 1, self.mir.funcs.len());
+            // Only the %start function has no Typed-HIR equivalent.
+            dependencies_start_funcs.push(map_mir_func(self.mir.funcs.last().unwrap()));
         }
         for type_def in &self.types {
             types.push(match type_def {

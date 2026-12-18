@@ -28,16 +28,16 @@ impl<'ir> Interpreter<'ir> {
             frame_start: mir.num_globals,
             frame_end: mir.num_globals + 1,
         };
-        _self.call_func(mir.init_func_id, &[], mir.num_globals);
-
         // Index 0 on the stack *after the globals* is reserved for
-        // the return value of the main function (Nothing).
-        let main_return_index = mir.num_globals;
-        _self.call_func(mir.main_func_id, &[], main_return_index);
+        // the return value of the %start function (Nothing).
+        let start_func_id = mir.funcs.len() - 1;
+        debug_assert_eq!(&mir.funcs[start_func_id].name, "%start");
+        let return_index = mir.num_globals;
+        _self.call_func(FuncId(start_func_id), &[], return_index);
         debug_assert!(
-            _self.stack[main_return_index].is_nothing(),
-            "Main returned {:?}, expected Nothing",
-            _self.stack[main_return_index]
+            _self.stack[return_index].is_nothing(),
+            "%start returned {:?}, expected Nothing",
+            _self.stack[return_index]
         );
     }
 

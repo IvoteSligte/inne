@@ -9,7 +9,7 @@ pub struct Symbols {
 
 impl Symbols {
     pub const BUILTIN: &[&str] = &[
-        "%init",
+        "%start",
         "%main",
         "int",
         "bool",
@@ -79,8 +79,8 @@ macros::usize_newtype! {
 impl SymbolId {
     // These must be synchronized with Symbols::BUILTIN.
 
-    /// ID of the compiler-internal `%init` function.    
-    pub const INIT: Self = Self(0);
+    /// ID of the compiler-internal `%start` function.
+    pub const START: Self = Self(0);
     /// ID of the compiler-internal `%main` function.
     pub const MAIN: Self = Self(1);
     pub const INT: Self = Self(2);
