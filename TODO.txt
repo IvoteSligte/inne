@@ -14,9 +14,12 @@ language:
   - stack traces
 - builtin functions
   - pop<T>(list<T>) -> Option<T>
+  - remove<T>(list<T>, int) -> Option<T>
+  - remove<K, V>(map<K, V>, K) -> Option<V>
 - floats
   - integer-to-float: int(value)
   - float-to-integer: float(value)
+- use IndexMap instead of BTreeMap // low priority
 - lex other integer radixes // low priority
   - hexadecimal, binary, octal
 - custom destructors

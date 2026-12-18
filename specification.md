@@ -286,6 +286,8 @@ match n {
 
 Only ranges (`start to end`), lists, and maps can be used as iterators.
 
+Iterating over a map yields elements in the order they were inserted.
+
 Using a range as iterator yields integers, using a list yields its elements, and using a map yields its keys.
 
 Ranges are a special construct that can only be used in a for-loop. Their `end` is exclusive.
