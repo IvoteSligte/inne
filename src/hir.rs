@@ -856,8 +856,6 @@ impl<'ast> Constructor<'ast> {
             let (item_name, module_path_segments) = path.0.split_last().unwrap();
             match self.find_module(current_path, module_path_segments) {
                 Ok(module) => {
-                    // TODO: support global variable imports
-
                     if let Some(func) = module.func_map.get(&item_name.0) {
                         self.func_map.insert(item_name.0, *func);
                         continue;
@@ -866,9 +864,13 @@ impl<'ast> Constructor<'ast> {
                         self.type_map.insert(item_name.0, *r#type);
                         continue;
                     }
+                    if let Some(global) = module.global_map.get(&item_name.0) {
+                        self.global_map.insert(item_name.0, *global);
+                        continue;
+                    }
                     self.errors.add(
                         format!(
-                            "No function or type with the name '{}' found in '{}'",
+                            "No function, type, or global with the name '{}' found in '{}'",
                             item_name.0, module.path
                         ),
                         item_name.1,

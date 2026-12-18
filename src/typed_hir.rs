@@ -67,7 +67,6 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
                 match &mut global.value {
                     hir::GlobalValue::Normal(value) => {
                         global.r#type = checker.check_expr(value, Owned);
-                        checker.globals.push(&global.r#type);
                     }
                     hir::GlobalValue::Compiled => {
                         debug_assert!(
@@ -76,6 +75,7 @@ pub fn construct_typed_hir(ctx: &Context, mut hir: Hir) -> (Option<TypedHir>, Ve
                         );
                     }
                 }
+                checker.globals.push(&global.r#type);
             }
             for (func_signature, func_body) in std::iter::zip(&func_signatures, func_bodies) {
                 let stmts = match func_body {
