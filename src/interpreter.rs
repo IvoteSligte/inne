@@ -568,6 +568,7 @@ impl<'ir> Interpreter<'ir> {
                 ValueOrPtr::Value(value) => func(value),
                 _ => unreachable!(),
             },
+            // TODO: bounds checks
             ValueOrPtr::FieldPtr { ptr, field_index } => func(&ptr.borrow().fields[*field_index]),
             ValueOrPtr::ListIndexPtr { ptr, index } => func(&ptr.borrow()[*index]),
             ValueOrPtr::MapValuePtr { ptr, key } => func(&ptr.borrow()[key]),

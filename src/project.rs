@@ -84,6 +84,7 @@ impl Project {
 }
 
 /// Initializes a project in the directory passed in `path`.
+#[must_use]
 pub fn init_project(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     let Some(name) = path.file_name().filter(|_| path.is_dir()) else {
@@ -98,12 +99,7 @@ pub fn init_project(path: impl AsRef<Path>) -> io::Result<()> {
             format!("Project name '{:?}' is not valid UTF-8", name),
         ));
     };
-    if !parser::is_project_name(name) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("'{name}' is not a valid project name"),
-        ));
-    }
+    check_project_name(name)?;
     let config_path = path.join(CONFIG_FILE_NAME);
     match File::create_new(&config_path) {
         Ok(mut file) => file.write_all(format!("name = \"{name}\"\n").as_bytes())?,
@@ -125,6 +121,7 @@ pub fn init_project(path: impl AsRef<Path>) -> io::Result<()> {
 
 /// Creates a new directory with name `name` relative to the current working directory
 /// and initializes a project in it.
+#[must_use]
 pub fn create_project(name: &str) -> io::Result<()> {
     let path = Path::new(name);
     if std::fs::exists(path)? {
@@ -133,8 +130,19 @@ pub fn create_project(name: &str) -> io::Result<()> {
             format!("Directory '{name}' already exists"),
         ));
     }
+    check_project_name(name)?;
     std::fs::create_dir(path)?;
     init_project(path)
+}
+
+#[must_use]
+fn check_project_name(name: &str) -> io::Result<()> {
+    parser::is_project_name(name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{name}' is not a valid project name"),
+        )
+    })
 }
 
 /// Error that occurs before compilation.

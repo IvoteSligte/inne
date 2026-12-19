@@ -90,7 +90,7 @@ impl<'parent> Parser<'parent> {
     ) -> Option<SpannedExpr> {
         let mut left = func(self)?;
         while let Some(op) = self.take_if_map(&op_map) {
-            let right = func(self)?;
+            let right = self.must("value", |_self| func(_self))?;
             let span = left.1.union(right.1);
             left = (
                 Expr::Binary(Binary {
@@ -566,8 +566,11 @@ impl<'parent> Parser<'parent> {
             let fields = s.delimited_by(BRACES, |s| {
                 s.separated_by_default(|s| {
                     let name = s.ident()?;
-                    s.take_if_eq(Token::Colon)?;
-                    let value = s.expr()?;
+                    let value = match s.take_if_eq(Token::Colon) {
+                        Some(_) => s.expr()?,
+                        // Shorthand for when the field has the same name as its value
+                        None => (Expr::Var(name.0), name.1),
+                    };
                     Some(FieldLiteral { name, value })
                 })
             })?;

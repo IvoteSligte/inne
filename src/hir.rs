@@ -1086,7 +1086,7 @@ impl<'ast> Constructor<'ast> {
                         }
                     }
                     // Get ID of function using previously registered mapping.
-                    let (id, _) = self.func_map[&name.0];
+                    let (id, registered_span) = self.func_map[&name.0];
                     self.cycle_checker.set_current_def(DefId::Func(id));
 
                     // Functions cannot access variables in the global scope.
@@ -1099,16 +1099,19 @@ impl<'ast> Constructor<'ast> {
                             let return_type =
                                 return_type.as_ref().map(|r#type| _self.map_type(&r#type));
                             let body = _self.map_stmts(&body);
-                            _self.funcs.push(Func {
-                                id,
-                                name: *name,
-                                source_id: _self.source_id,
-                                generics: generics.clone(),
-                                params,
-                                return_type,
-                                num_locals: _self.local_spans.len(),
-                                body: FuncBody::Normal(body),
-                            });
+                            if name.1 == registered_span {
+                                // Only add the function if it is the first function of its name.
+                                _self.funcs.push(Func {
+                                    id,
+                                    name: *name,
+                                    source_id: _self.source_id,
+                                    generics: generics.clone(),
+                                    params,
+                                    return_type,
+                                    num_locals: _self.local_spans.len(),
+                                    body: FuncBody::Normal(body),
+                                });
+                            }
                             _self.local_spans = global_vars;
                         });
                     });
@@ -1148,17 +1151,20 @@ impl<'ast> Constructor<'ast> {
                     // TODO: force globals to be placed before variable declarations (and other normal statements)
                     //       so that globals cannot depend on variables (which would be a pain for cycle analysis because of mutability)
 
-                    let (id, _) = self.global_map[&name.0];
+                    let (id, registered_span) = self.global_map[&name.0];
                     self.cycle_checker.set_current_def(DefId::Global(id));
 
                     let value = self.map_expr(value);
-                    self.globals.push(Global {
-                        id,
-                        source_id: self.source_id,
-                        name: *name,
-                        value: GlobalValue::Normal(value),
-                        r#type: Type::Nothing, // default
-                    });
+                    if name.1 == registered_span {
+                        // Only add the global if it is the first global of its name.
+                        self.globals.push(Global {
+                            id,
+                            source_id: self.source_id,
+                            name: *name,
+                            value: GlobalValue::Normal(value),
+                            r#type: Type::Nothing, // default
+                        });
+                    }
                     self.cycle_checker.clear_current_def();
                 }
                 ast::Stmt::VarDef(ast::VarDef { name, value }) => {

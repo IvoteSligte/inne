@@ -1,0 +1,5 @@
+
+if true {
+    print("Hi")
+    parse_error ==
+}
