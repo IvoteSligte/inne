@@ -1,14 +1,17 @@
 use std::{
     ffi::OsStr,
-    io,
+    fs::File,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use crate::{Ast, Context, Error, Hir, Mir, Package, Source, SpannedToken, TypedHir};
 
+pub mod compile;
 pub mod config;
 
-pub use config::Config;
+pub use compile::*;
+pub use config::*;
 
 // TODO: error when two dependencies use the same name
 
@@ -80,168 +83,61 @@ impl Project {
     }
 }
 
-#[derive(Default)]
-pub struct CompilationState {
-    pub sources: Option<Vec<Source>>,
-    pub tokens: Option<Vec<Vec<SpannedToken>>>,
-    pub asts: Option<Vec<Ast>>,
-    pub hir: Option<Hir>,
-    pub typed_hir: Option<TypedHir>,
-    pub mir: Option<Mir>,
-    pub errors: Vec<Error>,
+/// Initializes a project in the directory passed in `path`.
+pub fn init_project(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    let Some(name) = path.file_name().filter(|_| path.is_dir()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("'{}' is not a directory", path.display()),
+        ));
+    };
+    let Some(name) = name.to_str() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidFilename,
+            format!("Project name '{:?}' is not valid UTF-8", name),
+        ));
+    };
+    if !parser::is_project_name(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{name}' is not a valid project name"),
+        ));
+    }
+    let config_path = path.join(CONFIG_FILE_NAME);
+    match File::create_new(&config_path) {
+        Ok(mut file) => file.write_all(format!("name = \"{name}\"\n").as_bytes())?,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            eprintln!("'{}' already exists. Skipping.", config_path.display());
+        }
+        Err(err) => return Err(err),
+    };
+    let main_path = path.join("main.inne");
+    match File::create_new(&main_path) {
+        Ok(mut file) => file.write_all("print(\"Hello, World!\")\n".as_bytes())?,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            eprintln!("'{}' already exists. Skipping.", config_path.display());
+        }
+        Err(err) => return Err(err),
+    };
+    Ok(())
 }
 
-impl CompilationState {
-    pub fn compile(
-        ctx: &mut Context,
-        project: Project,
-        config: CompilationStateConfig,
-    ) -> Result<Self, PrecompileError> {
-        let mut _self = Self::default();
-        let (dependencies, errors) = compile_dependencies(ctx, &project.config)?;
-        _self.errors = errors;
-        if !_self.errors.is_empty() {
-            return Ok(_self);
-        }
-        macro_rules! return_if_stage {
-            ($stage:ident) => {
-                if config.final_stage == CompilationStage::$stage {
-                    return Ok(_self);
-                }
-            };
-        }
-        macro_rules! r#try {
-            // Adds errors to all_errors and returns if the operation fails.
-            ($expr:expr) => {{
-                let (maybe, errors) = $expr;
-                _self.errors.extend(errors);
-                match maybe {
-                    Some(value) => value,
-                    None => return Ok(_self),
-                }
-            }};
-        }
-        if config.keep_sources {
-            _self.sources = Some(project.sources.clone());
-        }
-        return_if_stage!(Sources);
-        let mut asts = Vec::new();
-        for source in project.sources {
-            let source_id = ctx.sources.add(source);
-            let tokens = r#try!(crate::lex(ctx, source_id));
-            if config.keep_tokens {
-                // TODO: remove this unnecessary clone
-                _self.tokens.get_or_insert_default().push(tokens.clone());
-            }
-            if config.final_stage == CompilationStage::Tokens {
-                continue;
-            }
-            let ast = r#try!(crate::parse(ctx, tokens));
-            if config.keep_asts {
-                // TODO: remove this unnecessary clone
-                _self.asts.get_or_insert_default().push(ast.clone());
-            }
-            asts.push((source_id, ast));
-        }
-        return_if_stage!(Tokens);
-        return_if_stage!(Ast);
-        let ast_refs = asts.iter().map(|(source, ast)| (*source, ast));
-        let hir = r#try!(crate::construct_hir(ctx, ast_refs, &dependencies));
-        if config.keep_hir {
-            // TODO: remove this unnecessary clone (if final_stage < TypedHir)
-            _self.hir = Some(hir.clone());
-        }
-        return_if_stage!(Hir);
-        let typed_hir = r#try!(crate::construct_typed_hir(ctx, hir));
-        if config.keep_typed_hir {
-            // TODO: remove this unnecessary clone
-            _self.typed_hir = Some(typed_hir.clone());
-        }
-        return_if_stage!(TypedHir);
-        let mir = r#try!(crate::construct_mir(ctx, &typed_hir));
-        if config.keep_mir {
-            _self.mir = Some(mir);
-        }
-        return_if_stage!(Mir);
-        Ok(_self)
+/// Creates a new directory with name `name` relative to the current working directory
+/// and initializes a project in it.
+pub fn create_project(name: &str) -> io::Result<()> {
+    let path = Path::new(name);
+    if std::fs::exists(path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("Directory '{name}' already exists"),
+        ));
     }
+    std::fs::create_dir(path)?;
+    init_project(path)
 }
 
-#[derive(Default, Debug, Clone, Copy)]
-pub struct CompilationStateConfig {
-    pub keep_sources: bool,
-    pub keep_tokens: bool,
-    pub keep_asts: bool,
-    pub keep_hir: bool,
-    pub keep_typed_hir: bool,
-    pub keep_mir: bool,
-    pub final_stage: CompilationStage,
-}
-
-impl CompilationStateConfig {
-    pub fn only_stage(stage: CompilationStage) -> Self {
-        let mut _self = Self {
-            final_stage: stage,
-            ..Default::default()
-        };
-        match stage {
-            CompilationStage::Sources => _self.keep_sources = true,
-            CompilationStage::Tokens => _self.keep_tokens = true,
-            CompilationStage::Ast => _self.keep_asts = true,
-            CompilationStage::Hir => _self.keep_hir = true,
-            CompilationStage::TypedHir => _self.keep_typed_hir = true,
-            CompilationStage::Mir => _self.keep_mir = true,
-        }
-        _self
-    }
-
-    pub fn only_hir() -> Self {
-        Self {
-            keep_hir: true,
-            final_stage: CompilationStage::Hir,
-            ..Default::default()
-        }
-    }
-
-    pub fn only_mir() -> Self {
-        Self {
-            keep_mir: true,
-            final_stage: CompilationStage::Mir,
-            ..Default::default()
-        }
-    }
-
-    pub fn typed_hir_and_mir() -> Self {
-        Self {
-            keep_typed_hir: true,
-            keep_mir: true,
-            final_stage: CompilationStage::Mir,
-            ..Default::default()
-        }
-    }
-
-    /// Does all the stages that may produce errors,
-    /// but does not keep anything (except errors).
-    pub fn check() -> Self {
-        Self {
-            final_stage: CompilationStage::TypedHir,
-            ..Default::default()
-        }
-    }
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum)]
-pub enum CompilationStage {
-    /// Read sources from disk without any compilation.
-    #[default]
-    Sources,
-    Tokens,
-    Ast,
-    Hir,
-    TypedHir,
-    Mir,
-}
-
+/// Error that occurs before compilation.
 #[derive(Debug, thiserror::Error)]
 pub enum PrecompileError {
     #[error("The Git at '{git_url}' does not contain an Inne project named '{project_name}'")]
@@ -289,7 +185,7 @@ pub fn read_sources_in_folder(folder: impl AsRef<Path>) -> io::Result<Vec<Source
 }
 
 pub fn read_config_in_folder(folder: impl AsRef<Path>) -> io::Result<Config> {
-    let path = folder.as_ref().join("Project.toml");
+    let path = folder.as_ref().join(CONFIG_FILE_NAME);
     match std::fs::read_to_string(path) {
         Ok(text) => {
             Config::from_str(&text).map_err(|err| io::Error::new(io::ErrorKind::Other, err))

@@ -1,5 +1,7 @@
 use std::{ffi::OsStr, path::Path};
 
+use crate::CONFIG_FILE_NAME;
+
 /// Checks if the given path is a file path to an Inne module.
 /// Does not check if the path is valid for use as a 'module path'. Use [is_module_path] for that.
 ///
@@ -14,7 +16,7 @@ pub fn is_module_file(path: impl AsRef<Path>) -> bool {
 /// Note that time-of-check-time-of-use errors may still occur after this check.
 pub fn is_config_file(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
-    path.is_file() && path.file_name() == Some(OsStr::new("Project.toml"))
+    path.is_file() && path.file_name() == Some(OsStr::new(CONFIG_FILE_NAME))
 }
 
 /// Checks that the path is a valid 'module path'.

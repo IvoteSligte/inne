@@ -4,13 +4,15 @@ use toml_edit::{Document, Item, Table, TableLike, Value};
 
 pub use toml_edit::TomlError;
 
+pub const CONFIG_FILE_NAME: &str = "Project.toml";
+
 #[derive(Debug)]
 pub enum ConfigParseError {
     TomlError(TomlError),
     MissingItem(String),
     ExpectedString { key: String, span: Range<usize> },
     ExpectedTable { key: String, span: Range<usize> },
-    InvalidPackageName { name: String, span: Range<usize> },
+    InvalidProjectName { name: String, span: Range<usize> },
     InvalidGitUrl { url: String, span: Range<usize> },
     MissingPackageName,
 }
@@ -25,10 +27,10 @@ impl std::fmt::Display for ConfigParseError {
             ExpectedTable { key, span: _ } => {
                 write!(f, "Expected 'key = value' items under '{key}'")
             }
-            InvalidPackageName { name, span: _ } => {
+            InvalidProjectName { name, span: _ } => {
                 write!(
                     f,
-                    "Invalid package name '{name}'. Package names may only contain alphabetic characters and underscores"
+                    "Invalid project name '{name}'. Project names must be valid Inne names and ASCII"
                 )
             }
             InvalidGitUrl { url, span: _ } => {
@@ -124,12 +126,8 @@ fn try_get_table<'doc, 'src>(
 
 #[must_use]
 fn check_package_name((name, span): (&str, Range<usize>)) -> Result<()> {
-    if name
-        .as_bytes()
-        .iter()
-        .any(|&b| !b.is_ascii_alphabetic() && b != b'_')
-    {
-        return Err(Error::InvalidPackageName {
+    if !parser::is_project_name(name) {
+        return Err(Error::InvalidProjectName {
             name: name.to_string(),
             span,
         });
@@ -157,7 +155,7 @@ fn get_dependencies<'doc>(src: &str, table: &'doc impl TableLike) -> Result<Vec<
             if keys.len() > 1 {
                 let start = keys[0].span().unwrap_or(0..0).start;
                 let end = keys.last().unwrap().span().unwrap_or(0..0).end;
-                return Err(Error::InvalidPackageName {
+                return Err(Error::InvalidProjectName {
                     name: src[start..end].to_string(),
                     span: start..end,
                 });

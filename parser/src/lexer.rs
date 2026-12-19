@@ -465,3 +465,13 @@ impl<'src> Lexer<'src> {
         success
     }
 }
+
+pub fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+pub fn is_project_name(text: &str) -> bool {
+    is_name(text) && text.is_ascii() && text.chars().next().is_some_and(|c| c != '_')
+}

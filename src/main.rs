@@ -8,20 +8,29 @@ use inne::*;
 #[command(version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "Compiler for the Inne programming language", long_about = None)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     #[arg(long)]
     emit: Option<CompilationStage>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Creates a new Inne project with the given name
+    New { name: String },
+    /// Creates a new Inne project in the current directory
+    Init,
     // TODO: commands: check, fmt
 }
 
 // TODO: display general diagnostics through ariadne as well
 // TODO: do not immediately return from main() when any errors are encountered
 
-fn main() {
-    let args = Args::parse();
-
+fn run(args: &Args) -> bool {
     use inne::simple::*;
 
-    if let Some(()) = (|| {
+    (|| {
         let root_path = find_project_root()?;
         let project = read_project(&root_path)?;
         let mut ctx = Context::new();
@@ -57,9 +66,32 @@ fn main() {
         }
         Interpreter::run(&state.mir.unwrap());
         Some(())
-    })() {
-        exit(0)
-    } else {
-        exit(1)
+    })()
+    .is_some()
+}
+
+fn main() {
+    let args = Args::parse();
+
+    let success = match args.command {
+        Some(Command::New { ref name }) => match create_project(name) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("Failed to create new project: {err}");
+                false
+            }
+        },
+        Some(Command::Init) => match init_project("") {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("Failed to initialize project: {err}");
+                false
+            }
+        },
+        None => run(&args),
+    };
+    match success {
+        true => exit(0),
+        false => exit(1),
     }
 }

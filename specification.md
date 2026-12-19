@@ -330,3 +330,5 @@ Example: `import file/submodule/subsubmodule`
 An Inne project consists of all `.inne` files in the same folder as a `main.inne` file (the project root), as well as in subfolders.
 
 Except in `main.inne`, variables and expressions in the global scope (i.e. outside of functions) may not depend on code from other files in the same project.
+
+Project names must be ASCII and start with an alphabetic character followed by characters that are each either alphanumeric or an underscore.
