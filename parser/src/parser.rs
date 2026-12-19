@@ -2,6 +2,8 @@ use crate::{Context, Span, Spanned, SpannedToken, Token, ast::*};
 
 // TODO: error recovery and consequently prevent duplicate error messages
 // TODO: list/map/struct/enum pattern matching in variable declarations
+// TODO: when an invalid token is encountered, use self.src[self.end].1 as error span if it is on the same line,
+//       otherwise use a span at the end of self.src[self.end - 1]
 
 pub type ParseError = (String, Span);
 
@@ -62,8 +64,11 @@ impl<'parent> Parser<'parent> {
         &mut self,
         func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
     ) -> Option<Spanned<T>> {
+        // Assumes that `func` cannot match nothing.
         let start_span = &self.src.get(self.end)?.1;
         func(self).map(|value| {
+            // self.src[self.end - 1] is safe because self.src.get(self.end)?
+            // would return if there were no tokens.
             let end_span = self.src[self.end - 1].1;
             let span = start_span.union(end_span);
             (value, span)
@@ -99,6 +104,19 @@ impl<'parent> Parser<'parent> {
         Some(left)
     }
 
+    fn end_span(&self) -> Span {
+        match self.src.get(self.end) {
+            Some((_, span)) => span.clone(),
+            None => {
+                let (_, last_span) = self.src.last().unwrap();
+                Span {
+                    start: last_span.end - 1,
+                    ..last_span.clone()
+                }
+            }
+        }
+    }
+
     fn must<T>(
         &mut self,
         label: &'static str,
@@ -106,17 +124,8 @@ impl<'parent> Parser<'parent> {
     ) -> Option<T> {
         let maybe = self.atomic(func);
         if maybe.is_none() && !self.src.is_empty() && self.errors.is_empty() {
-            let span = match self.src.get(self.end) {
-                Some((_, span)) => span.clone(),
-                None => {
-                    let (_, last_span) = self.src.last().unwrap();
-                    Span {
-                        start: last_span.end - 1,
-                        ..last_span.clone()
-                    }
-                }
-            };
-            self.errors.push((format!("Failed to parse {label}"), span))
+            self.errors
+                .push((format!("Failed to parse {label}"), self.end_span()))
         }
         maybe
     }
@@ -124,9 +133,8 @@ impl<'parent> Parser<'parent> {
     fn must_token(&mut self, token: Token) -> Option<SpannedToken> {
         let maybe = self.take_if_eq(token);
         if maybe.is_none() {
-            let span = self.src[self.end].1.clone();
             self.errors
-                .push((format!("Expected token '{token}'"), span));
+                .push((format!("Expected token '{token}'"), self.end_span()));
         }
         maybe
     }
@@ -477,8 +485,7 @@ impl<'parent> Parser<'parent> {
             .or_else(|| {
                 let (_, start_span) = self.take_if_eq(Token::Return)?;
                 let value = self.atomic(|s| s.expr());
-                let end_span = self.src[self.end].1;
-                let span = start_span.union(end_span);
+                let span = start_span.union(self.end_span());
                 Some(Stmt::Return((value, span)))
             })
             .or_else(|| {
@@ -739,6 +746,7 @@ fn filter_newlines(tokens: &mut Vec<SpannedToken>) {
                     | Int(_)
                     | Bool(_)
                     | String(_)
+                    | StringEnd(_)
                     | Char(_)
             )
             && !tokens.get(src + 1).is_some_and(|(token, _)| {

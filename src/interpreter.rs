@@ -183,7 +183,7 @@ impl<'ir> Interpreter<'ir> {
                 NOTHING
             }
             Op::Len(collection) => Value::Int(
-                match self.deref_ptr(*collection) {
+                match self.get_local(*collection) {
                     Value::List { ptr, is_string: _ } => ptr.borrow().len(),
                     Value::Map(ptr) => ptr.borrow().len(),
                     _ => unreachable!(),
@@ -194,7 +194,7 @@ impl<'ir> Interpreter<'ir> {
             .into(),
             Op::Contains { collection, key } => {
                 let key = self.get_local(*key);
-                Value::Bool(match self.deref_ptr(*collection) {
+                Value::Bool(match self.get_local(*collection) {
                     Value::List { ptr, is_string: _ } => ptr.borrow().contains(key),
                     Value::Map(ptr) => ptr.borrow().contains_key(key),
                     _ => unreachable!(),
@@ -203,7 +203,7 @@ impl<'ir> Interpreter<'ir> {
             }
             Op::Push { list, value } => {
                 let value = self.get_local(*value).clone();
-                match self.deref_ptr(*list) {
+                match self.get_local(*list) {
                     Value::List { ptr, is_string: _ } => ptr.borrow_mut().push(value),
                     _ => unreachable!(),
                 }

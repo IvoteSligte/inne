@@ -29,6 +29,8 @@ language:
 - absolute imports for the current project (import /submodule/item)
   - detect cycles
   - error on imports from the current module
+- check that references are unique in function calls // low priority
+  - e.g. disallow mutate_both(list, list[i])
 
 tooling:
 - autocomplete
@@ -40,6 +42,8 @@ tooling:
     - float precision
   - string-to-string functions
     - left-pad, right-pad
+  - char-to-int, int-to-char
+  - INT_MIN, INT_MAX
 - improve tests by adding expected output
 - formatter consistency tests
 - define comment syntax in LSP (if possible, otherwise in editor extensions)

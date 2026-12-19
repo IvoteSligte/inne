@@ -30,7 +30,6 @@ enum Ownership {
     /// An assignable value.
     Assignable,
     /// A very cheap copy of a value that is immediately consumed.
-    /// As it is only a shallow copy, it should not be mutated.
     Immediate,
     /// A non-reference value or a copy of a value.
     Owned,
@@ -528,8 +527,8 @@ impl<'hir> TypeChecker<'hir> {
                         );
                     }
                 }
-                self.verify_generic_constraints(
-                    &generic_constraints,
+                let resolved = self.resolve_generic_constraints(
+                    generic_constraints,
                     generics,
                     r#struct.name,
                     "field",
@@ -537,7 +536,7 @@ impl<'hir> TypeChecker<'hir> {
                 );
                 Type::Named {
                     id: *type_id,
-                    generics: generic_values_from_constraints(generics.len(), &generic_constraints),
+                    generics: resolved,
                 }
             }
             Expr::VariantLiteral(VariantLiteral {
@@ -592,8 +591,8 @@ impl<'hir> TypeChecker<'hir> {
                     }
                     (None, None) => {} // OK
                 }
-                self.verify_generic_constraints(
-                    &generic_constraints,
+                let resolved = self.resolve_generic_constraints(
+                    generic_constraints,
                     generics,
                     r#enum.name,
                     "value",
@@ -601,7 +600,7 @@ impl<'hir> TypeChecker<'hir> {
                 );
                 Type::Named {
                     id: *type_id,
-                    generics: generic_values_from_constraints(generics.len(), &generic_constraints),
+                    generics: resolved,
                 }
             }
             Expr::FormatString(FormatString {
@@ -748,7 +747,7 @@ impl<'hir> TypeChecker<'hir> {
             let maybe_collection = call
                 .args
                 .first_mut()
-                .map(|arg| self.check_expr(arg, ArgRef).unref());
+                .map(|arg| self.check_expr(arg, Immediate));
             if call.args.len() > 1 {
                 for arg in &mut call.args[1..] {
                     self.check_expr(arg, DontCare);
@@ -780,7 +779,7 @@ impl<'hir> TypeChecker<'hir> {
             let first = call
                 .args
                 .get_mut(0)
-                .map(|arg| (self.check_expr(arg, ArgRef).unref(), arg.1));
+                .map(|arg| (self.check_expr(arg, Immediate), arg.1));
             let second = call
                 .args
                 .get_mut(1)
@@ -838,7 +837,7 @@ impl<'hir> TypeChecker<'hir> {
             let first = call
                 .args
                 .get_mut(0)
-                .map(|arg| (self.check_expr(arg, ArgRef).unref(), arg.1));
+                .map(|arg| (self.check_expr(arg, Immediate), arg.1));
             let second = call
                 .args
                 .get_mut(1)
@@ -882,7 +881,7 @@ impl<'hir> TypeChecker<'hir> {
             let first = call
                 .args
                 .get_mut(0)
-                .map(|arg| (self.check_expr(arg, ArgRef).unref(), arg.1));
+                .map(|arg| (self.check_expr(arg, ArgRef), arg.1));
             let second = call
                 .args
                 .get_mut(1)
@@ -966,12 +965,12 @@ impl<'hir> TypeChecker<'hir> {
             };
             let arg_type = self.check_expr(arg, ownership);
             let (param_type, _) = &param.r#type;
-            if not_equal(&arg_type, param_type) {
+            if does_not_conform_to(&arg_type, param_type) {
                 self.errors.add(
                     format!(
                         "Expected a value of type '{}' but found a value of type '{}'",
+                        self.display_with_generics(&param_type, generics),
                         self.display(&arg_type),
-                        self.display(&param_type)
                     ),
                     arg.1,
                 );
@@ -985,14 +984,14 @@ impl<'hir> TypeChecker<'hir> {
                 );
             }
         }
-        self.verify_generic_constraints(
-            &generic_constraints,
+        let resolved = self.resolve_generic_constraints(
+            generic_constraints,
             generics,
             func_name,
             "argument",
             "function",
         );
-        return_type.0.clone()
+        substitute_generics(&return_type.0, &resolved)
     }
 
     fn check_list(&mut self, (list, span): Spanned<&mut List>) -> Type {
@@ -1011,7 +1010,7 @@ impl<'hir> TypeChecker<'hir> {
                 self.errors.add_with_context(
                     format!(
                         "All elements of a list should have the same type, but this one has type '{}'",
-                        self.display(&    element_type)
+                        self.display(&element_type)
                     ),
                     element.1,
                     format!("While the first element has type '{}'", self.display(&first_element_type)),
@@ -1219,23 +1218,28 @@ impl<'hir> TypeChecker<'hir> {
         value
     }
 
-    fn verify_generic_constraints(
+    #[must_use]
+    fn resolve_generic_constraints(
         &mut self,
-        constraints: &HashMap<GenericId, Vec<(Type, Span)>>,
+        constraints: GenericConstraints,
         def_generics: &[Name],
         def_name: Name,
         item_text: &'static str,
         def_text: &'static str,
-    ) {
+    ) -> Vec<Type> {
+        let mut resolved = vec![Type::UnknownGeneric; def_generics.len()];
         for (generic_id, pairs) in constraints {
+            let (first_type, first_span) = &pairs[0];
             if pairs.len() <= 1 {
+                resolved[generic_id.get()] = pairs.into_iter().next().unwrap().0;
                 continue;
             }
-            let (first_type, first_span) = &pairs[0];
+            let mut all_equal = true;
             for (r#type, span) in &pairs[1..] {
                 if r#type == first_type {
                     continue;
                 }
+                all_equal = false;
                 let generic = def_generics[generic_id.get()];
                 if span == first_span {
                     self.errors.add_with_context(
@@ -1268,7 +1272,13 @@ impl<'hir> TypeChecker<'hir> {
                 }
                 break;
             }
+            if all_equal {
+                resolved[generic_id.get()] = pairs.into_iter().next().unwrap().0;
+            } else {
+                resolved[generic_id.get()] = Type::UNKNOWN;
+            }
         }
+        resolved
     }
 
     fn display_with_generics<'a>(
@@ -1288,22 +1298,48 @@ impl<'hir> TypeChecker<'hir> {
     }
 }
 
-fn generic_values_from_constraints(
-    num_generics: usize,
-    generic_constraints: &HashMap<GenericId, Vec<(Type, Span)>>,
-) -> Vec<Type> {
-    (0..num_generics)
-        .map(|i| match generic_constraints.get(&GenericId(i)) {
-            Some(r#types) => r#types[0].0.clone(),
-            None => Type::UnknownGeneric,
-        })
-        .collect()
-}
-
 /// Returns a literal string of "s" if the given value is exactly 1.
 /// Useful for conditionally pluralizing words.
 fn s_if_not_1(n: usize) -> &'static str {
     if n != 1 { "s" } else { "" }
+}
+
+macro_rules! expand_not_equal {
+    ($left:expr, $right:expr, $f:expr) => {
+        match ($left, $right) {
+            (Type::Ref(left), Type::Ref(right)) => $f(left, right),
+            (Type::List(left), Type::List(right)) => $f(left, right),
+            (
+                Type::Map {
+                    key: left_key,
+                    value: left_value,
+                },
+                Type::Map {
+                    key: right_key,
+                    value: right_value,
+                },
+            ) => $f(left_key, right_key) || $f(left_value, right_value),
+            (
+                Type::Named {
+                    id: left_id,
+                    generics: left_generics,
+                },
+                Type::Named {
+                    id: right_id,
+                    generics: right_generics,
+                },
+            ) => {
+                left_id != right_id
+                    || left_generics.len() != right_generics.len()
+                    || std::iter::zip(left_generics, right_generics)
+                        .any(|(left, right)| $f(left, right))
+            }
+            (Type::Generic(left), Type::Generic(right)) => left != right,
+            (Type::UnknownGeneric, _) => false,
+            (_, Type::UnknownGeneric) => false,
+            _ => std::mem::discriminant($left) != std::mem::discriminant($right),
+        }
+    };
 }
 
 /// Returns `true` if the types are definitively not equal.
@@ -1311,15 +1347,18 @@ fn s_if_not_1(n: usize) -> &'static str {
 ///
 /// This function also returns `false` if either type is unknown.
 fn not_equal(left: &Type, right: &Type) -> bool {
-    left.is_known() && right.is_known() && left != right
+    left.is_known() && right.is_known() && expand_not_equal!(left, right, not_equal)
 }
 
-/// Returns `true` if `r#type` does not conform to `other`.
-/// This means that the types are not equal *and* `other` is not a generic type.
+/// Returns `true` if `left` does not conform to `right`.
+/// This means that the types are not equal *and* `right` is not a generic type.
 ///
 /// This function also returns `false` if either type is unknown.
-fn does_not_conform_to(r#type: &Type, other: &Type) -> bool {
-    r#type.is_known() && other.is_known() && !matches!(other, Type::Generic(_)) && r#type != other
+fn does_not_conform_to(left: &Type, right: &Type) -> bool {
+    left.is_known()
+        && right.is_known()
+        && !matches!(right, Type::Generic(_))
+        && expand_not_equal!(left, right, does_not_conform_to)
 }
 
 fn extract_generic_constraints(
@@ -1327,7 +1366,7 @@ fn extract_generic_constraints(
     value_span: Span,
     def_type: &Type,
     def_span: Span,
-    constraints: &mut HashMap<GenericId, Vec<(Type, Span)>>,
+    constraints: &mut GenericConstraints,
 ) {
     if !value_type.is_known() || !def_type.is_known() {
         return;
@@ -1400,6 +1439,31 @@ fn foreach_generic(r#type: &Type, func: &mut impl FnMut(GenericId)) {
         _ => {}
     }
 }
+
+fn substitute_generics_in_place(r#type: &mut Type, resolved: &[Type]) {
+    let substitute = |r#type| substitute_generics_in_place(r#type, resolved);
+    match r#type {
+        Type::List(element) => substitute(element),
+        Type::Map { key, value } => {
+            substitute(key);
+            substitute(value);
+        }
+        Type::Named { id: _, generics } => {
+            generics.iter_mut().for_each(|generic| substitute(generic))
+        }
+        Type::Generic(generic_id) => *r#type = resolved[generic_id.get()].clone(),
+        _ => {}
+    }
+}
+
+#[must_use]
+fn substitute_generics(r#type: &Type, resolved: &[Type]) -> Type {
+    let mut r#type = r#type.clone();
+    substitute_generics_in_place(&mut r#type, resolved);
+    r#type
+}
+
+type GenericConstraints = HashMap<GenericId, Vec<(Type, Span)>>;
 
 struct Display<'hir, T> {
     types: &'hir [TypeDef],
