@@ -184,16 +184,23 @@ macro_rules! get_field {
 }
 
 impl TypeDef {
-    pub fn name(&self) -> Name {
-        get_field!(self, name)
-    }
-
     pub fn source_id(&self) -> SourceId {
         get_field!(self, source_id)
     }
 
     pub fn id(&self) -> TypeId {
         get_field!(self, id)
+    }
+
+    pub fn name(&self) -> Name {
+        get_field!(self, name)
+    }
+
+    pub fn generics(&self) -> &[Name] {
+        match self {
+            TypeDef::Struct(r#struct) => &r#struct.generics,
+            TypeDef::Enum(r#enum) => &r#enum.generics,
+        }
     }
 }
 
@@ -542,8 +549,8 @@ pub fn construct_hir<'ast>(
 
 /// Maps a name to its ID and the definition's name's span.
 pub type FuncMap = HashMap<SymbolId, (FuncId, Span)>;
-/// Maps a name to its ID and the definition's name's span.
-pub type TypeMap = HashMap<SymbolId, (TypeId, Span)>;
+/// Maps a name to its ID, the definition's name's span, and its number of generics.
+pub type TypeMap = HashMap<SymbolId, (TypeId, Span, usize)>;
 /// Maps a name to its ID and the definition's name's span.
 pub type GlobalMap = HashMap<SymbolId, (GlobalId, Span)>;
 
@@ -783,11 +790,11 @@ impl<'ast> Constructor<'ast> {
                         self.func_map.insert(name.0, (id, name.1));
                     }
                 }
-                ast::Stmt::Struct(ast::Struct { name, .. }) => {
-                    self.add_type_to_map(*name);
+                ast::Stmt::Struct(ast::Struct { name, generics, .. }) => {
+                    self.add_type_to_map(*name, generics.len());
                 }
-                ast::Stmt::Enum(ast::Enum { name, .. }) => {
-                    self.add_type_to_map(*name);
+                ast::Stmt::Enum(ast::Enum { name, generics, .. }) => {
+                    self.add_type_to_map(*name, generics.len());
                 }
                 ast::Stmt::Global(ast::Global { name, .. }) => {
                     if let Some(&(_, prev_global_span)) = self.global_map.get(&name.0) {
@@ -914,7 +921,7 @@ impl<'ast> Constructor<'ast> {
                             }
                         }
                     }
-                    let (type_id, _) = self.type_map[&name.0];
+                    let (type_id, registered_span, _) = self.type_map[&name.0];
                     let fields = self.with_generics(generics, |_self| {
                         fields
                             .iter()
@@ -924,14 +931,17 @@ impl<'ast> Constructor<'ast> {
                             })
                             .collect()
                     });
-                    debug_assert_eq!(self.types.len(), type_id.get());
-                    self.types.push(TypeDef::Struct(Struct {
-                        id: type_id,
-                        source_id: self.source_id,
-                        name: *name,
-                        generics: generics.clone(),
-                        fields,
-                    }));
+                    // Only add the first registered type when there are multiple.
+                    if name.1 == registered_span {
+                        debug_assert_eq!(self.types.len(), type_id.get());
+                        self.types.push(TypeDef::Struct(Struct {
+                            id: type_id,
+                            source_id: self.source_id,
+                            name: *name,
+                            generics: generics.clone(),
+                            fields,
+                        }));
+                    }
                 }
                 ast::Stmt::Enum(ast::Enum {
                     name,
@@ -946,7 +956,7 @@ impl<'ast> Constructor<'ast> {
                             }
                         }
                     }
-                    let (type_id, _) = self.type_map[&name.0];
+                    let (type_id, registered_span, _) = self.type_map[&name.0];
                     let variants = self.with_generics(generics, |_self| {
                         variants
                             .iter()
@@ -959,14 +969,17 @@ impl<'ast> Constructor<'ast> {
                             })
                             .collect()
                     });
-                    debug_assert_eq!(self.types.len(), type_id.get());
-                    self.types.push(TypeDef::Enum(Enum {
-                        id: type_id,
-                        source_id: self.source_id,
-                        name: *name,
-                        generics: generics.clone(),
-                        variants,
-                    }));
+                    // Only add the first registered type when there are multiple.
+                    if name.1 == registered_span {
+                        debug_assert_eq!(self.types.len(), type_id.get());
+                        self.types.push(TypeDef::Enum(Enum {
+                            id: type_id,
+                            source_id: self.source_id,
+                            name: *name,
+                            generics: generics.clone(),
+                            variants,
+                        }));
+                    }
                 }
                 _ => {}
             }
@@ -1006,10 +1019,10 @@ impl<'ast> Constructor<'ast> {
         std::mem::swap(&mut self.modules[index].source_id, &mut self.source_id);
     }
 
-    fn add_type_to_map(&mut self, name: Name) {
+    fn add_type_to_map(&mut self, name: Name, num_generics: usize) {
         // TODO: error if user defines type with same name as builtin
         //       (unlikely because user-defined types should be PascalCase by convention)
-        if let Some(&(_, prev_type_span)) = self.type_map.get(&name.0) {
+        if let Some(&(_, prev_type_span, _)) = self.type_map.get(&name.0) {
             self.errors.add_with_context(
                 format!(
                     "Type '{}' was already defined. Types must have unique names.",
@@ -1022,7 +1035,7 @@ impl<'ast> Constructor<'ast> {
         } else {
             let id = TypeId(self.next_type_index);
             self.next_type_index += 1;
-            self.type_map.insert(name.0, (id, name.1));
+            self.type_map.insert(name.0, (id, name.1, num_generics));
         }
     }
 
@@ -1370,7 +1383,7 @@ impl<'ast> Constructor<'ast> {
                     }
                 }
                 let type_id = match self.type_map.get(&name.0) {
-                    Some((type_id, type_span)) => match &self.types[type_id.get()] {
+                    Some(&(type_id, type_span, _)) => match &self.types[type_id.get()] {
                         TypeDef::Struct(r#struct) => {
                             for type_field in &r#struct.fields {
                                 if !fields
@@ -1399,13 +1412,13 @@ impl<'ast> Constructor<'ast> {
                                             ),
                                             field.name.1,
                                             "Type defined here:",
-                                            *type_span,
+                                            type_span,
                                         );
                                         usize::MAX
                                     }
                                 }
                             });
-                            *type_id
+                            type_id
                         }
                         TypeDef::Enum(_) => {
                             self.errors.add_with_context(
@@ -1415,7 +1428,7 @@ impl<'ast> Constructor<'ast> {
                                 ),
                                 name.1,
                                 "Type defined here:",
-                                *type_span,
+                                type_span,
                             );
                             TypeId::UNKNOWN
                         }
@@ -1439,7 +1452,7 @@ impl<'ast> Constructor<'ast> {
                 payload,
             }) => {
                 let (type_id, variant_index) = match self.type_map.get(&enum_name.0) {
-                    Some((type_id, type_span)) => match &self.types[type_id.get()] {
+                    Some(&(type_id, type_span, _)) => match &self.types[type_id.get()] {
                         TypeDef::Enum(r#enum) => {
                             let variant_index = match r#enum
                                 .variants
@@ -1455,12 +1468,12 @@ impl<'ast> Constructor<'ast> {
                                         ),
                                         name.1,
                                         "Type defined here:",
-                                        *type_span,
+                                        type_span,
                                     );
                                     usize::MAX
                                 }
                             };
-                            (*type_id, variant_index)
+                            (type_id, variant_index)
                         }
                         TypeDef::Struct(_) => {
                             self.errors.add_with_context(
@@ -1470,7 +1483,7 @@ impl<'ast> Constructor<'ast> {
                                 ),
                                 name.1,
                                 "Type defined here:",
-                                *type_span,
+                                type_span,
                             );
                             (TypeId::UNKNOWN, usize::MAX)
                         }
@@ -1621,11 +1634,7 @@ impl<'ast> Constructor<'ast> {
             }
             _ => {
                 let id = match self.type_map.get(&name.0) {
-                    Some((type_id, _)) => {
-                        let num_generics = match &self.types[type_id.get()] {
-                            TypeDef::Struct(r#struct) => r#struct.generics.len(),
-                            TypeDef::Enum(r#enum) => r#enum.generics.len(),
-                        };
+                    Some(&(type_id, _, num_generics)) => {
                         if generics.len() < num_generics {
                             // Span on only the closing '>' of the generic arguments.
                             let span = Span {
@@ -1633,7 +1642,8 @@ impl<'ast> Constructor<'ast> {
                                 ..*span
                             };
                             self.errors.add(
-                                format!("The type '{}' requires {} generic arguments, but only {} are given",
+                                format!(
+                                    "The type '{}' requires {} generic arguments, but only {} are given",
                                     name.0,
                                     num_generics,
                                     generics.len(),
@@ -1658,7 +1668,7 @@ impl<'ast> Constructor<'ast> {
                             );
                             generics.truncate(num_generics);
                         }
-                        *type_id
+                        type_id
                     }
                     None => {
                         // TODO: add similarly named types/functions/generics as contexts
@@ -1780,9 +1790,9 @@ fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &
                     on_stmt(stmt, &|_| {}, &reorder_expr);
                 }
             }
-            FuncBody::Compiled(func) => {
+            FuncBody::Compiled(_func) => {
                 #[cfg(debug_assertions)]
-                for block in &mut func.blocks {
+                for block in &mut _func.blocks {
                     for stmt in &mut block.stmts {
                         match &mut stmt.op {
                             // NOTE: MIR should probably use the same GlobalId type as HIR,

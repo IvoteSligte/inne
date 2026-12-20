@@ -13,9 +13,10 @@ language:
 - runtime out-of-bounds/overflow checks
   - stack traces
 - builtin functions
-  - pop<T>(list<T>) -> Option<T>
-  - remove<T>(list<T>, int) -> Option<T>
+  - pop<T>(list<T> or map<?, T>) -> Option<T> // remove and return the last added element
   - remove<K, V>(map<K, V>, K) -> Option<V>
+- warn about unused function return values
+  - add `var _ = function()` to silence the warning
 - floats
   - integer-to-float: int(value)
   - float-to-integer: float(value)
@@ -31,6 +32,8 @@ language:
   - error on imports from the current module
 - check that references are unique in function calls // low priority
   - e.g. disallow mutate_both(list, list[i])
+- use `src` folder for Inne source files
+  - requires changing the project root to `Project.toml`
 
 tooling:
 - autocomplete

@@ -1145,6 +1145,9 @@ impl<'hir> TypeChecker<'hir> {
             return Type::UNKNOWN.wrap_ref();
         };
         member.type_id = id;
+        if id == TypeId::UNKNOWN {
+            return Type::UNKNOWN.wrap_ref();
+        }
         let TypeDef::Struct(r#struct) = &self.types[id.get()] else {
             self.errors.add(
                 format!(
@@ -1500,8 +1503,11 @@ impl std::fmt::Display for Display<'_, &'_ Type> {
                 write!(f, "map<{}, {}>", self.with(key), self.with(value))
             }
             Type::Named { id, generics } => {
-                let name = types[id.get()].name();
-                write!(f, "{}", name.0)?;
+                if *id == TypeId::UNKNOWN {
+                    f.write_str("unknown")?;
+                } else {
+                    write!(f, "{}", types[id.get()].name().0)?;
+                }
                 if !generics.is_empty() {
                     f.write_str("<")?;
                     write_comma_separated(f, generics.iter().map(|generic| self.with(generic)))?;

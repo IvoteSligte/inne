@@ -37,9 +37,10 @@ impl Package {
         }
         for r#type in &typed_hir.types {
             debug_assert_ne!(r#type.source_id(), SourceId::DEFAULT);
-            modules[r#type.source_id().get()]
-                .type_map
-                .insert(r#type.name().0, (r#type.id(), r#type.name().1));
+            modules[r#type.source_id().get()].type_map.insert(
+                r#type.name().0,
+                (r#type.id(), r#type.name().1, r#type.generics().len()),
+            );
         }
         for global in &typed_hir.globals {
             debug_assert_ne!(global.source_id, SourceId::DEFAULT);
@@ -216,24 +217,24 @@ impl Package {
                     map_source(*source_id),
                     func_map
                         .iter()
-                        .map(|(symbol_id, (func_id, span))| {
+                        .map(|(&symbol_id, &(func_id, span))| {
                             // Since functions are appended, the FuncId needs to increase appropriately.
-                            let value = (FuncId(funcs.len() + func_id.get()), *span);
-                            (*symbol_id, value)
+                            let value = (FuncId(funcs.len() + func_id.get()), span);
+                            (symbol_id, value)
                         })
                         .collect(),
                     type_map
                         .iter()
-                        .map(|(symbol_id, (type_id, span))| {
-                            let value = (TypeId(types.len() + type_id.get()), *span);
-                            (*symbol_id, value)
+                        .map(|(&symbol_id, &(type_id, span, num_generics))| {
+                            let value = (TypeId(types.len() + type_id.get()), span, num_generics);
+                            (symbol_id, value)
                         })
                         .collect(),
                     global_map
                         .iter()
-                        .map(|(symbol_id, (global_id, span))| {
-                            let value = (GlobalId(globals.len() + global_id.get()), *span);
-                            (*symbol_id, value)
+                        .map(|(&symbol_id, &(global_id, span))| {
+                            let value = (GlobalId(globals.len() + global_id.get()), span);
+                            (symbol_id, value)
                         })
                         .collect(),
                 ));
