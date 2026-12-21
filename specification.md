@@ -12,7 +12,7 @@ global counter = 0
 func greet(name: string) {
     // Increment the global counter.
     counter += 1
-    
+
     print("Hello, {name}!")
 }
 
@@ -92,32 +92,34 @@ func one_hundred() {
 var hundred = one_hundred()
 ```
 
-### Structs
+### Type Definitions
 
-Rust C-style structs.
+A type can be defined using the `type` keyword. A type has a name, zero or more variants, and zero or more fields.
 
-Example:
+Variants are mutually exclusive and may have a payload, similarly to Rust's `enum` variants.
+
+Field-only example:
 ```
-struct Name {
+type Name {
     name0: type0,
     name1: type1,
 }
 ```
 
-The trailing comma is optional for the last field.
+The commas are optional.
 
-Structs may have generics.
+Type definitions may have generics.
 
 Example:
 ```
-struct Node<T> {
+type Node<T> {
     value: T,
     left: Option<Node<T>>,
     right: Option<Node<T>>
 }
 ```
 
-Structs are instantiated using `Name:{ ... }` syntax.
+Custom types with only fields are instantiated using `Name:{ ... }` syntax.
 
 Example:
 ```
@@ -127,31 +129,21 @@ Name:{
 }
 ```
 
-Generics are automatically inferred from field values.
-
-### Enums
-
-Enums have variants, which may contain a payload.
-
-Example:
+Variants-only example:
 ```
-enum Name {
+type Name {
     Unit,
     WithPayload(int)
 }
 ```
 
-Enums are instantiated using `Name:Variant` or `Name:Variant(payload)` syntax.
+Variants-only instantation examples:
+```
+Name:Unit
+Name:WithPayload(5 + 6)
+```
 
-Example: `Name:Unit`
-
-Example: `Name:WithPayload(5 + 6)`
-
-Enums may have generics.
-
-When instantiating, generics are inferred when possible. Unused generics have the special compiler-internal type `?`, which can be converted to any other type.
-
-Example:
+Variants-only example with generics:
 ```
 enum Result<O, E> {
     Ok(O),
@@ -161,6 +153,36 @@ enum Result<O, E> {
 Result:Ok(int)      // has type Result<int, ?>
 Result:Err("Error") // has type Result<?, string>
 ```
+
+Variant-only types are instantiated using `Name:Variant` or `Name:Variant(payload)` syntax.
+
+Fields and variants may also be mixed.
+
+Example:
+```
+type FileError {
+    NotFound
+    AlreadyExists
+
+    path: string
+}
+```
+
+Fields can be accessed with `error.path` syntax and variants can be matched by name in a `match` statement.
+
+A custom type with both variants and fields is instantiated with `Name:Variant:{ field: field_value }` syntax,
+essentially a combination of the syntaxes for fields-only and variants-only instantation.
+
+Example:
+```
+var error = FileError:NotFound:{
+    path: "./file.txt"
+}
+```
+
+Generics are automatically inferred from field and variant values.
+If a generic is only used in a specific variant, then it cannot be inferred when a different variant is used.
+In this case, it is given the special type `?`.
 
 ## Functions
 
@@ -315,8 +337,8 @@ Loops can be exited with `break` and the rest of an iteration can be skipped wit
 
 Other files can be imported using the `import` keyword.
 
-The compiler first searches for dependencies in the project specification with the given name, including the standard library and the project itself (to access the project root).  
-Failing to find a dependency, it looks for a file in the current directory.  
+The compiler first searches for dependencies in the project specification with the given name, including the standard library and the project itself (to access the project root).
+Failing to find a dependency, it looks for a file in the current directory.
 Following this, it looks for a file in a folder with the same name as the current file (minus the file extension). This is called a submodule.
 
 Example: `import file`
