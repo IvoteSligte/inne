@@ -30,6 +30,12 @@ language:
 - absolute imports for the current project (import /submodule/item)
   - detect cycles
   - error on imports from the current module
+- multiple imports from the same module on the same line
+  - new syntax: `import package/module: item1, item2, item3`
+- allow importing modules instead of only items // low priority
+  - syntax: `import package/module`
+  - access module elements in normal code with `module:item`
+  - need to figure out how to resolve ambiguity with variants
 - check that references are unique in function calls // low priority
   - e.g. disallow mutate_both(list, list[i])
 - use `src` folder for Inne source files
