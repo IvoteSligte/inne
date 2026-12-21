@@ -36,9 +36,9 @@ mod tt {
     pub const COMMENT: u32 = 8;
     pub const DELIMITER: u32 = 9;
     pub const STRUCT: u32 = 10;
-    pub const PROPERTY: u32 = 12;
-    pub const ENUM_MEMBER: u32 = 13;
-    pub const NAMESPACE: u32 = 14;
+    pub const PROPERTY: u32 = 11;
+    pub const ENUM_MEMBER: u32 = 12;
+    pub const NAMESPACE: u32 = 13;
 }
 
 pub fn position_at_end(source: &str, line: &mut u32, character: &mut u32) -> Position {
@@ -272,7 +272,7 @@ impl LanguageServer for Backend {
         eprintln!("Semantic tokens (full) requested.");
         let uri = &params.text_document.uri;
         let projects_guard = self.projects.read().await;
-        let Some((_, file)) = get_file(&projects_guard, uri) else {
+        let Some(file) = get_file(&projects_guard, uri) else {
             eprintln!("Semantic tokens: File '{}' is not open.", uri.as_str());
             return Ok(None); // TODO: file-not-open error
         };
@@ -303,7 +303,7 @@ impl LanguageServer for Backend {
         );
         let uri = &params.text_document.uri;
         let projects_guard = self.projects.read().await;
-        let Some((_, file)) = get_file(&projects_guard, uri) else {
+        let Some(file) = get_file(&projects_guard, uri) else {
             eprintln!("Semantic tokens: File '{}' is not open.", uri.as_str());
             return Ok(None); // TODO: file-not-open error
         };
@@ -341,7 +341,7 @@ impl LanguageServer for Backend {
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let projects = self.projects.read().await;
-        let (_, file) = get_file(&projects, &params.text_document.uri).unwrap();
+        let file = get_file(&projects, &params.text_document.uri).unwrap();
         let mut output = String::with_capacity(file.source.text.len());
         match format::format(file.source.text.clone(), &mut output) {
             Some(Ok(())) => Ok(Some(vec![TextEdit {
@@ -380,15 +380,10 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri;
         let position = params.position;
         let projects = self.projects.read().await;
-        let (project, file_index) = projects
+        let (project, file) = projects
             .iter()
-            .find_map(|project| {
-                project
-                    .get_file(&uri)
-                    .map(|(file_index, _)| (project, file_index))
-            })
+            .find_map(|project| project.get_file(&uri).map(|file| (project, file)))
             .unwrap();
-        let (_, file) = get_file(&projects, &uri).unwrap();
         let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("Document highlight: Invalid position {:?}", position);
             return Ok(None);
@@ -405,18 +400,16 @@ impl LanguageServer for Backend {
             );
             return Ok(None);
         };
-        let Some(tokens_for_all_files) = state.tokens else {
+        let Some(tokens) = state
+            .tokens
+            .and_then(|mut tokens_for_all_files| tokens_for_all_files.remove(&file.source.path))
+        else {
             eprintln!(
                 "Document highlight: Failed to tokenize file '{}'",
                 file.source.path
             );
             return Ok(None);
         };
-        let tokens = tokens_for_all_files
-            .into_iter()
-            .skip(file_index)
-            .next()
-            .unwrap();
         let Some((token, span)) = search::tokens_find(&tokens, offset) else {
             // Valid, just no token under cursor.
             return Ok(None);
@@ -467,11 +460,10 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri;
         let position = params.position;
         let projects = self.projects.read().await;
-        let project = projects
+        let (project, file) = projects
             .iter()
-            .find(|project| project.get_file(&uri).is_some())
+            .find_map(|project| project.get_file(&uri).map(|file| (project, file)))
             .unwrap();
-        let (_, file) = get_file(&projects, &uri).unwrap();
         let Some(offset) = offset_at_position(&file.source.text, position) else {
             eprintln!("References: Invalid position {:?}", position);
             // TODO: error

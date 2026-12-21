@@ -201,6 +201,15 @@ impl Format for Stmt {
                     }
                     segment.fmt(f)?;
                 }
+                f.put(Token::Colon)?;
+                f.put_space()?;
+                for (i, item) in import.items.iter().enumerate() {
+                    if i > 0 {
+                        f.put(Token::Comma)?;
+                        f.put_space()?;
+                    }
+                    f.put(Token::Ident(item.0))?;
+                }
                 Ok(())
             }
         )
@@ -491,11 +500,11 @@ impl Format for Pair {
 impl Format for TypeLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
-        f.put(Token::Colon)?;
         if let Some(variant) = &self.variant {
             variant.fmt(f)?;
         }
         if self.variant.is_none() || !self.fields.is_empty() {
+            f.put(Token::Colon)?;
             f.put(Token::LBrace)?;
             f.put_space()?;
             write_comma_separated(f, &self.fields)?;

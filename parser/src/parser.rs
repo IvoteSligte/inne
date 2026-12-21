@@ -295,7 +295,16 @@ impl<'parent> Parser<'parent> {
                 (!path.is_empty()).then_some(path)
             })
         })?;
-        Some(Stmt::Import(Import { path }))
+        let items = self.must("imported names", |s| {
+            s.take_if_eq(Token::Colon)?;
+            let items = s.repeated(|s| {
+                let name = s.ident()?;
+                let _ = s.take_if_eq(Token::Comma);
+                Some(name)
+            });
+            (!items.is_empty()).then_some(items)
+        })?;
+        Some(Stmt::Import(Import { path, items }))
     }
 
     fn func(&mut self) -> Option<Stmt> {

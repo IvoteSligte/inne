@@ -16,22 +16,13 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
         eprintln!("Semantic tokens: Failed to lex file '{}'.", file.path);
         return None;
     };
+
     // First pass reports tokens according to tokens.
     // Using a BTreeMap instead of HashMap to ensure ordering is retained.
     let mut semantic_tokens = ctx.with(|| {
         BTreeMap::from_iter(tokens.iter().filter_map(|(token, span)| {
             let token_type = match token {
-                Token::Ident(ident) => ident.with(|str| {
-                    if str.chars().any(char::is_uppercase) {
-                        if str.chars().any(char::is_lowercase) || str.len() == 1 && str != "N" {
-                            tt::TYPE
-                        } else {
-                            tt::NUMBER // constant
-                        }
-                    } else {
-                        tt::VARIABLE
-                    }
-                }), // default for identifiers
+                Token::Ident(ident) => ident.with(guess_ident_token_type),
                 Token::Int(_) | Token::Bool(_) => tt::NUMBER,
                 Token::String(_)
                 | Token::StringStart(_)
@@ -69,6 +60,19 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
         data.len()
     );
     Some(data)
+}
+
+/// Guesses the token type of an identifier based on its casing.
+fn guess_ident_token_type(ident: &str) -> u32 {
+    if ident.chars().any(char::is_uppercase) {
+        if ident.chars().any(char::is_lowercase) || ident.len() == 1 && ident != "N" {
+            tt::TYPE
+        } else {
+            tt::NUMBER // token type used for constants
+        }
+    } else {
+        tt::VARIABLE
+    }
 }
 
 struct Override<'a>(&'a mut BTreeMap<usize, (Span, u32)>);
@@ -173,10 +177,12 @@ impl Override<'_> {
             Stmt::Return((None, _)) => {}
             Stmt::Break(_) => {}
             Stmt::Continue(_) => {}
-            Stmt::Import(Import { path }) => {
+            Stmt::Import(Import { path, items: _ }) => {
                 for (_, span) in &path.0 {
                     self.set(tt::NAMESPACE, *span);
                 }
+                // Not enough information in the AST to set the token types of items,
+                // so use the default.
             }
         }
     }

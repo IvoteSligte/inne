@@ -1,5 +1,7 @@
 // Import test.
 // Requires the sibling module helper.inne
 
-import helper/function
+import helper: function, GLOBAL
+
 print(function())
+print(GLOBAL)

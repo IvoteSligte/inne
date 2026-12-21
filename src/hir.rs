@@ -817,41 +817,34 @@ impl<'ast> Constructor<'ast> {
 
         // Process imports.
         for stmt in stmts {
-            let ast::Stmt::Import(ast::Import { path }) = stmt else {
+            let ast::Stmt::Import(ast::Import { path, items }) = stmt else {
                 continue;
             };
-            debug_assert!(path.0.len() > 0);
-            if path.0.len() == 1 {
-                self.errors.add(
-                    "All imports must be of the form 'import module::item' or 'import module::submodule::item', etc.",
-                    path.1,
-                );
-                continue;
-            }
-            let (item_name, module_path_segments) = path.0.split_last().unwrap();
-            match self.find_module(current_path, module_path_segments) {
+            let module_path_segments = &path.0;
+            match find_module(&self.modules, current_path, module_path_segments) {
                 Ok(module) => {
-                    if let Some(func) = module.func_map.get(&item_name.0) {
-                        self.func_map.insert(item_name.0, *func);
-                        continue;
+                    for item_name in items {
+                        if let Some(func) = module.func_map.get(&item_name.0) {
+                            self.func_map.insert(item_name.0, *func);
+                            continue;
+                        }
+                        if let Some(r#type) = module.type_map.get(&item_name.0) {
+                            self.type_map.insert(item_name.0, *r#type);
+                            continue;
+                        }
+                        if let Some(global) = module.global_map.get(&item_name.0) {
+                            self.global_map.insert(item_name.0, *global);
+                            continue;
+                        }
+                        self.errors.add(
+                            format!(
+                                "No function, type, or global with the name '{}' found in '{}'",
+                                item_name.0, module.path
+                            ),
+                            item_name.1,
+                        );
+                        // TODO: register the item in an 'unknown_set' and use that to suppress errors related to unknown definitions
                     }
-                    if let Some(r#type) = module.type_map.get(&item_name.0) {
-                        self.type_map.insert(item_name.0, *r#type);
-                        continue;
-                    }
-                    if let Some(global) = module.global_map.get(&item_name.0) {
-                        self.global_map.insert(item_name.0, *global);
-                        continue;
-                    }
-                    self.errors.add(
-                        format!(
-                            "No function, type, or global with the name '{}' found in '{}'",
-                            item_name.0, module.path
-                        ),
-                        item_name.1,
-                    );
-                    // TODO: register the item in an 'unknown_set' and use that to suppress errors related to unknown definitions
-                    continue;
                 }
                 Err(invalid_module_name) => {
                     self.errors.add(
@@ -1073,7 +1066,7 @@ impl<'ast> Constructor<'ast> {
                         continue;
                     }
                 }
-                ast::Stmt::Import(ast::Import { path }) => {
+                ast::Stmt::Import(ast::Import { path, items: _ }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
@@ -1608,47 +1601,46 @@ impl<'ast> Constructor<'ast> {
         self.errors.add(message, span);
         0 // Default value
     }
+}
 
-    /// Returns the first non-matched symbol in `suffix_segments` on error.
-    #[must_use]
-    fn find_module(
-        &self,
-        current_path: &str,
-        suffix_segments: &[Spanned<SymbolId>],
-    ) -> Result<&Module<'ast>, Spanned<SymbolId>> {
-        debug_assert!(!suffix_segments.is_empty(), "Path should not be empty");
+/// Returns the first non-matched symbol in `suffix_segments` on error.
+#[must_use]
+fn find_module<'ast>(
+    modules: &'ast [Module<'ast>],
+    current_path: &str,
+    suffix_segments: &[Spanned<SymbolId>],
+) -> Result<&'ast Module<'ast>, Spanned<SymbolId>> {
+    debug_assert!(!suffix_segments.is_empty(), "Path should not be empty");
 
-        SymbolId::with_iter(
-            suffix_segments.iter().map(|(symbol_id, _)| *symbol_id),
-            |relative_segments| {
-                let absolute_segments =
-                    crate::module_path_segments(current_path).chain(relative_segments.clone());
-                let (module, num_eq) = self
-                    .modules
-                    .iter()
-                    .map(|module| {
-                        let num_eq = match module.is_dependency {
-                            true => crate::module_path_segments(&module.path)
-                                .zip(relative_segments.clone())
-                                .take_while(|(l, r)| l == r)
-                                .count(),
-                            false => crate::module_path_segments(&module.path)
-                                .zip(absolute_segments.clone())
-                                .take_while(|(l, r)| l == r)
-                                .count(),
-                        };
-                        (module, num_eq)
-                    })
-                    .max_by_key(|(_, num_eq)| *num_eq)
-                    .unwrap();
-                let num_suffix_eq = num_eq - crate::module_path_segments(current_path).count();
-                if num_suffix_eq < suffix_segments.len() {
-                    return Err(suffix_segments[num_suffix_eq]);
-                }
-                Ok(module)
-            },
-        )
-    }
+    SymbolId::with_iter(
+        suffix_segments.iter().map(|(symbol_id, _)| *symbol_id),
+        |relative_segments| {
+            let absolute_segments =
+                crate::module_path_segments(current_path).chain(relative_segments.clone());
+            let (module, num_eq) = modules
+                .iter()
+                .map(|module| {
+                    let num_eq = match module.is_dependency {
+                        true => crate::module_path_segments(&module.path)
+                            .zip(relative_segments.clone())
+                            .take_while(|(l, r)| l == r)
+                            .count(),
+                        false => crate::module_path_segments(&module.path)
+                            .zip(absolute_segments.clone())
+                            .take_while(|(l, r)| l == r)
+                            .count(),
+                    };
+                    (module, num_eq)
+                })
+                .max_by_key(|(_, num_eq)| *num_eq)
+                .unwrap();
+            let num_suffix_eq = num_eq - crate::module_path_segments(current_path).count();
+            if num_suffix_eq < suffix_segments.len() {
+                return Err(suffix_segments[num_suffix_eq]);
+            }
+            Ok(module)
+        },
+    )
 }
 
 fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &[GlobalId]) {

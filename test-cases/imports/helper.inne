@@ -1,6 +1,7 @@
 
+global GLOBAL = "Here we go!"
+
 func function() -> string {
     return "Hello, World!"
 }
-
 

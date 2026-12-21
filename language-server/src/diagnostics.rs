@@ -13,7 +13,7 @@ pub fn extract_diagnostics(project: &Project) -> Vec<(&File, Vec<Diagnostic>)> {
         "Extracted {} diagnostics ({duration:?}) for project",
         project_errors.len(),
     );
-    group_errors_by_file(&project.files, project_errors)
+    group_errors_by_file(&ctx, &project.files, project_errors)
         .into_iter()
         .map(|(file, errors)| (file, errors_to_diagnostics(&ctx, errors)))
         .collect()
@@ -59,6 +59,7 @@ fn errors_to_diagnostics(ctx: &Context, mut errors: Vec<Error>) -> Vec<Diagnosti
 
 /// Assumes that each file was analyzed and files were added to `Context.sources` in order.
 fn group_errors_by_file<'file, 'src>(
+    ctx: &Context,
     files: &'file [File],
     errors: Vec<Error>,
 ) -> Vec<(&'file File, Vec<Error>)> {
@@ -69,17 +70,10 @@ fn group_errors_by_file<'file, 'src>(
             .or_default()
             .push(error);
     }
-    // FIXME: this assert has triggered; probably because of invalid URI comparisons.
-    debug_assert!(
-        source_map.len() <= files.len(),
-        "Somehow, there are errors for more unique files than there are known files in the project."
-    );
     files
         .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            // NOTE: this assumes that sources were added to the context in order
-            let source_id = SourceId(index);
+        .map(|file| {
+            let source_id = ctx.sources.find(&file.source.path).unwrap();
             let errors = source_map.remove(&source_id).unwrap_or_default();
             (file, errors)
         })
