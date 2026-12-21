@@ -224,7 +224,7 @@ impl<'src> Lexer<'src> {
 
     fn keyword(&mut self, keyword: &str, token: Token) -> bool {
         rule!(self, cursor, if cursor.take_prefix(keyword)
-            && cursor.peek().is_none_or(|c| !c.is_alphabetic()),
+            && cursor.peek().is_none_or(|c| !c.is_alphabetic() && c != '_'),
         {
             let (_, span) = cursor.commit();
             self.tokens.push((token, span));
