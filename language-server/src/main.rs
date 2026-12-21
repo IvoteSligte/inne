@@ -447,7 +447,8 @@ impl LanguageServer for Backend {
         if let Some((_, id, _)) = ids.iter().find(|(id_span, _, _)| *id_span == span) {
             // Find matching IDs.
             for (other_span, other_id, _) in &ids {
-                if *id == *other_id && other_span.source_id == span.source_id && *other_span != span {
+                if *id == *other_id && other_span.source_id == span.source_id && *other_span != span
+                {
                     // NOTE: computing span from scratch every time is inefficient for large files,
                     //       but that is not relevant for the current state of the project
                     highlights.push(DocumentHighlight {
