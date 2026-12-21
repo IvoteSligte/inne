@@ -36,7 +36,6 @@ mod tt {
     pub const COMMENT: u32 = 8;
     pub const DELIMITER: u32 = 9;
     pub const STRUCT: u32 = 10;
-    pub const ENUM: u32 = 11;
     pub const PROPERTY: u32 = 12;
     pub const ENUM_MEMBER: u32 = 13;
     pub const NAMESPACE: u32 = 14;
@@ -120,7 +119,6 @@ impl LanguageServer for Backend {
                                     SemanticTokenType::COMMENT,
                                     SemanticTokenType::new("delimiter"),
                                     SemanticTokenType::STRUCT,
-                                    SemanticTokenType::ENUM,
                                     SemanticTokenType::PROPERTY,
                                     SemanticTokenType::ENUM_MEMBER,
                                     SemanticTokenType::NAMESPACE,

@@ -6,13 +6,14 @@ pub struct Ast {
 }
 
 pub type Name = Spanned<SymbolId>;
+pub type SpannedExpr = Spanned<Expr>;
+pub type SpannedType = Spanned<Type>;
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Import(Import),
     Func(Func),
-    Struct(Struct),
-    Enum(Enum),
+    TypeDef(TypeDef),
     Global(Global),
     VarDef(VarDef),
     Expr(SpannedExpr),
@@ -36,8 +37,6 @@ pub struct Type {
     pub generics: Vec<SpannedType>,
 }
 
-pub type SpannedType = Spanned<Type>;
-
 #[derive(Debug, Clone)]
 pub struct Import {
     pub path: Spanned<Vec<Name>>,
@@ -60,23 +59,17 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone)]
-pub struct Struct {
+pub struct TypeDef {
     pub name: Name,
     pub generics: Vec<Name>,
     pub fields: Vec<Field>,
+    pub variants: Vec<Variant>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: Name,
     pub r#type: SpannedType,
-}
-
-#[derive(Debug, Clone)]
-pub struct Enum {
-    pub name: Name,
-    pub generics: Vec<Name>,
-    pub variants: Vec<Variant>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,8 +99,7 @@ pub enum Expr {
     List(List),
     EmptyMap(EmptyMap),
     Map(Map),
-    StructLiteral(StructLiteral),
-    VariantLiteral(VariantLiteral),
+    TypeLiteral(TypeLiteral),
     Member(Member),
     Index(Index),
     Range(Range),
@@ -118,8 +110,6 @@ pub enum Expr {
     String(StringSegment),
     FormatString(FormatString),
 }
-
-pub type SpannedExpr = Spanned<Expr>;
 
 #[derive(Debug, Clone)]
 pub struct Binary {
@@ -192,8 +182,9 @@ pub struct Pair {
 }
 
 #[derive(Debug, Clone)]
-pub struct StructLiteral {
+pub struct TypeLiteral {
     pub name: Name,
+    pub variant: Option<VariantLiteral>,
     pub fields: Vec<FieldLiteral>,
 }
 
@@ -205,7 +196,6 @@ pub struct FieldLiteral {
 
 #[derive(Debug, Clone)]
 pub struct VariantLiteral {
-    pub enum_name: Name,
     pub name: Name,
     pub payload: Option<Box<SpannedExpr>>,
 }

@@ -4,6 +4,8 @@ use crate::hir::TypeId;
 
 pub type Int = i64;
 
+// TODO: better name for type values than just 'Type'
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Nothing,
@@ -13,8 +15,7 @@ pub enum Value {
     List { ptr: Ptr<List>, is_string: bool },
     Map(Ptr<Map>),
     Range { start: Int, end: Int },
-    Struct(Ptr<Struct>),
-    Enum(Ptr<Enum>),
+    Type(Ptr<Type>),
 }
 
 impl Value {
@@ -35,12 +36,8 @@ impl Value {
         Self::Map(create_pointer(pairs.into_iter().collect()))
     }
 
-    pub fn new_struct(r#struct: Struct) -> Self {
-        Self::Struct(create_pointer(r#struct))
-    }
-
-    pub fn new_enum(r#enum: Enum) -> Self {
-        Self::Enum(create_pointer(r#enum))
+    pub fn new_type(r#type: Type) -> Self {
+        Self::Type(create_pointer(r#type))
     }
 }
 
@@ -61,18 +58,17 @@ impl From<Constant> for Value {
                     .map(|(key, value)| (Self::from(key), Self::from(value))),
             ),
             Constant::Range { start, end } => Self::Range { start, end },
-            Constant::Struct { type_id, fields } => Self::new_struct(Struct {
+            Constant::Type {
+                type_id,
+                variant,
+                fields,
+            } => Self::new_type(Type {
                 type_id,
                 fields: fields.into_iter().map(Self::from).collect(),
-            }),
-            Constant::Enum {
-                type_id,
-                variant_index,
-                payload,
-            } => Self::new_enum(Enum {
-                type_id,
-                variant_index,
-                payload: payload.map(|payload| Self::from(*payload)),
+                variant: variant.map(|ConstantVariant { index, payload }| Variant {
+                    index,
+                    payload: payload.map(|payload| Self::from(*payload)),
+                }),
             }),
         }
     }
@@ -85,15 +81,15 @@ pub type List = Vec<Value>;
 pub type Map = BTreeMap<Value, Value>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Struct {
+pub struct Type {
     pub type_id: TypeId,
+    pub variant: Option<Variant>,
     pub fields: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Enum {
-    pub type_id: TypeId,
-    pub variant_index: usize,
+pub struct Variant {
+    pub index: usize,
     pub payload: Option<Value>,
 }
 
@@ -104,7 +100,7 @@ pub enum ValueOrPtr {
     /// Only valid for the duration of the current function.
     Ptr(usize),
     FieldPtr {
-        ptr: Ptr<Struct>,
+        ptr: Ptr<Type>,
         field_index: usize,
     },
     ListIndexPtr {
@@ -187,13 +183,15 @@ pub enum Constant {
         start: Int,
         end: Int,
     },
-    Struct {
+    Type {
         type_id: TypeId,
+        variant: Option<ConstantVariant>,
         fields: Vec<Self>,
     },
-    Enum {
-        type_id: TypeId,
-        variant_index: usize,
-        payload: Option<Box<Self>>,
-    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstantVariant {
+    pub index: usize,
+    pub payload: Option<Box<Constant>>,
 }

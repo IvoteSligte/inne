@@ -1,4 +1,4 @@
-enum Number {
+type Number {
     One
     Two
     Three

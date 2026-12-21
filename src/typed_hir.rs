@@ -1,11 +1,11 @@
 use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
-    Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Enum, Expr,
-    Field, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Global, GlobalId,
-    GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name, Pair, Param,
-    Pattern, Range, SpannedExpr, Stmt, Struct, StructLiteral, Type, TypeDef, TypeId, Unary,
-    UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
+    Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Expr, Field,
+    FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Global,
+    GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name, Pair,
+    Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef, TypeId, TypeLiteral, Unary, UnaryOp,
+    VarDef, VarId, Variant, VariantLiteral, While,
 };
 
 use crate::{
@@ -171,20 +171,16 @@ impl<'hir> TypeChecker<'hir> {
     /// Checks the type definitions in the HIR.
     fn check_types(&mut self) {
         for type_def in self.types {
-            match type_def {
-                TypeDef::Struct(r#struct) => self.with_generics(&r#struct.generics, |_self| {
-                    for field in &r#struct.fields {
-                        _self.check_type(&field.r#type);
+            self.with_generics(&type_def.generics, |_self| {
+                for field in &type_def.fields {
+                    _self.check_type(&field.r#type);
+                }
+                for variant in &type_def.variants {
+                    if let Some(payload) = &variant.payload {
+                        _self.check_type(payload);
                     }
-                }),
-                TypeDef::Enum(r#enum) => self.with_generics(&r#enum.generics, |_self| {
-                    for variant in &r#enum.variants {
-                        if let Some(payload) = &variant.payload {
-                            _self.check_type(payload);
-                        }
-                    }
-                }),
-            }
+                }
+            });
         }
     }
 
@@ -257,34 +253,26 @@ impl<'hir> TypeChecker<'hir> {
 
                 let expr_type = self.check_expr(expr, Owned);
                 let Type::Named { id, generics } = &expr_type else {
+                    // TODO: allow matching on more types like int, string, char, list, etc
                     self.errors.add(
                         format!(
-                            "The value used for matching must be of an enum type. Found '{}'",
+                            "The value used for matching must be of a user-defined type. Found '{}'",
                             self.display(&expr_type)
                         ),
                         expr.1,
                     );
                     return;
                 };
-                let TypeDef::Enum(r#enum) = &self.types[id.get()] else {
-                    self.errors.add(
-                        format!(
-                            "The value used for matching must be of an enum type, not a struct. Found '{}'",
-                            self.display(&expr_type)
-                        ),
-                        expr.1,
-                    );
-                    return;
-                };
-                let mut used_variants = vec![None; r#enum.variants.len()];
+                let type_def = &self.types[id.get()];
+                let mut used_variants = vec![None; type_def.variants.len()];
                 for arm in arms {
-                    self.check_match_arm(arm, &mut used_variants, generics, r#enum);
+                    self.check_match_arm(arm, &mut used_variants, generics, type_def);
                 }
                 if let Some(unused_index) = used_variants.iter().position(|used| used.is_none()) {
                     self.errors.add(
                         format!(
                             "All variants must be matched, but '{}' is missing",
-                            r#enum.variants[unused_index].name.0
+                            type_def.variants[unused_index].name.0
                         ),
                         expr.1,
                     );
@@ -355,9 +343,9 @@ impl<'hir> TypeChecker<'hir> {
         arm: &mut MatchArm,
         used_variants: &mut [Option<Span>],
         generics: &Vec<Type>,
-        r#enum: &Enum,
+        type_def: &TypeDef,
     ) {
-        let variants = &r#enum.variants;
+        let variants = &type_def.variants;
         let MatchArm { pattern, body } = arm;
         match pattern {
             Pattern::Variant {
@@ -410,7 +398,7 @@ impl<'hir> TypeChecker<'hir> {
                     self.errors.add(
                         format!(
                             "The type '{}' does not have a variant named '{}'",
-                            r#enum.name.0, name.0
+                            type_def.name.0, name.0
                         ),
                         name.1,
                     );
@@ -493,31 +481,29 @@ impl<'hir> TypeChecker<'hir> {
                 }
                 Type::Range
             }
-            Expr::StructLiteral(StructLiteral {
+            Expr::TypeLiteral(TypeLiteral {
                 type_id,
                 name: _,
+                variant,
                 fields,
             }) => {
-                let TypeDef::Struct(r#struct) = &self.types[type_id.get()] else {
-                    unreachable!();
-                };
-                let generics = &r#struct.generics;
+                let type_def = &self.types[type_id.get()];
                 let mut generic_constraints = HashMap::new();
                 // NOTE: this assumes that the field and struct field have been matched in HIR
                 //       (which may not be true if error recovery is used)
-                for (field, struct_field) in std::iter::zip(fields, &r#struct.fields) {
+                for (field, struct_field) in std::iter::zip(fields, &type_def.fields) {
                     let field_type = self.check_expr(&mut field.value, Owned);
                     if does_not_conform_to(&field_type, &struct_field.r#type.0) {
                         self.errors.add(
                                 format!(
                                     "The field '{}' has type '{}', but the provided value has type '{}'",
                                     struct_field.name.0,
-                                    self.display_with_generics(&struct_field.r#type.0, &r#struct.generics),
+                                    self.display_with_generics(&struct_field.r#type.0, &type_def.generics),
                                     self.display(&field_type),
                                 ),
                                 field.value.1,
                             );
-                    } else if !generics.is_empty() {
+                    } else if !type_def.generics.is_empty() {
                         extract_generic_constraints(
                             &field_type,
                             field.value.1,
@@ -527,76 +513,56 @@ impl<'hir> TypeChecker<'hir> {
                         );
                     }
                 }
-                let resolved = self.resolve_generic_constraints(
-                    generic_constraints,
-                    generics,
-                    r#struct.name,
-                    "field",
-                    "struct",
-                );
-                Type::Named {
-                    id: *type_id,
-                    generics: resolved,
-                }
-            }
-            Expr::VariantLiteral(VariantLiteral {
-                type_id,
-                variant_index,
-                enum_name: _,
-                name: _,
-                payload,
-            }) => {
-                let TypeDef::Enum(r#enum) = &self.types[type_id.get()] else {
-                    unreachable!();
-                };
-                let expected_payload_type = r#enum.variants[*variant_index].payload.as_ref();
-                let payload_type = payload
-                    .as_mut()
-                    .map(|payload| (self.check_expr(payload, Owned), payload.1));
-                let generics = &r#enum.generics;
-                let mut generic_constraints = HashMap::new();
-                match (expected_payload_type, payload_type) {
-                    (Some((expected, expected_span)), Some((found, found_span))) => {
-                        if does_not_conform_to(&found, expected) {
+                if let Some(variant) = variant {
+                    let expected_payload_type = type_def.variants[variant.index].payload.as_ref();
+                    let payload_type = variant
+                        .payload
+                        .as_mut()
+                        .map(|payload| (self.check_expr(payload, Owned), payload.1));
+                    let mut generic_constraints = HashMap::new();
+                    match (expected_payload_type, payload_type) {
+                        (Some((expected, expected_span)), Some((found, found_span))) => {
+                            if does_not_conform_to(&found, expected) {
+                                self.errors.add(
+                                    format!(
+                                        "Expected '{}' as payload type, but found '{}'",
+                                        self.display_with_generics(&expected, &type_def.generics),
+                                        self.display(&found)
+                                    ),
+                                    found_span,
+                                );
+                            } else if !type_def.generics.is_empty() {
+                                extract_generic_constraints(
+                                    &found,
+                                    found_span,
+                                    expected,
+                                    *expected_span,
+                                    &mut generic_constraints,
+                                );
+                            }
+                        }
+                        (Some((expected, _)), None) => {
                             self.errors.add(
                                 format!(
-                                    "Expected '{}' as payload type, but found '{}'",
-                                    self.display_with_generics(&expected, &r#enum.generics),
-                                    self.display(&found)
+                                    "This variant requires a payload of type '{}'",
+                                    self.display_with_generics(&expected, &type_def.generics)
                                 ),
-                                found_span,
-                            );
-                        } else if !generics.is_empty() {
-                            extract_generic_constraints(
-                                &found,
-                                found_span,
-                                expected,
-                                *expected_span,
-                                &mut generic_constraints,
+                                *span,
                             );
                         }
+                        (None, Some((_, payload_span))) => {
+                            self.errors
+                                .add("This variant does not expect a payload", payload_span);
+                        }
+                        (None, None) => {} // OK
                     }
-                    (Some((expected, _)), None) => {
-                        self.errors.add(
-                            format!(
-                                "This enum variant requires a payload of type '{}'",
-                                self.display_with_generics(&expected, &r#enum.generics)
-                            ),
-                            *span,
-                        );
-                    }
-                    (None, Some((_, payload_span))) => {
-                        self.errors
-                            .add("This enum variant does not expect a payload", payload_span);
-                    }
-                    (None, None) => {} // OK
                 }
                 let resolved = self.resolve_generic_constraints(
                     generic_constraints,
-                    generics,
-                    r#enum.name,
-                    "value",
-                    "enum",
+                    &type_def.generics,
+                    type_def.name,
+                    "field or variant",
+                    "type",
                 );
                 Type::Named {
                     id: *type_id,
@@ -1136,10 +1102,7 @@ impl<'hir> TypeChecker<'hir> {
         }
         let Type::Named { id, generics: _ } = expr_type else {
             self.errors.add(
-                format!(
-                    "Cannot access field of non-struct type '{}'",
-                    self.display(&expr_type)
-                ),
+                format!("Type '{}' does not have fields", self.display(&expr_type)),
                 member.expr.1,
             );
             return Type::UNKNOWN.wrap_ref();
@@ -1148,30 +1111,21 @@ impl<'hir> TypeChecker<'hir> {
         if id == TypeId::UNKNOWN {
             return Type::UNKNOWN.wrap_ref();
         }
-        let TypeDef::Struct(r#struct) = &self.types[id.get()] else {
-            self.errors.add(
-                format!(
-                    "Cannot access field of enum type '{}'",
-                    self.display(&expr_type)
-                ),
-                member.expr.1,
-            );
-            return Type::UNKNOWN.wrap_ref();
-        };
-        match r#struct
+        let type_def = &self.types[id.get()];
+        match type_def
             .fields
             .iter()
             .position(|field| field.name.0 == member.member.0)
         {
             Some(field_index) => {
                 member.field_index = field_index;
-                r#struct.fields[field_index].r#type.0.clone().wrap_ref()
+                type_def.fields[field_index].r#type.0.clone().wrap_ref()
             }
             None => {
                 self.errors.add(
                     format!(
-                        "Struct '{}' does not have a field named '{}'",
-                        r#struct.name.0, member.member.0
+                        "Type '{}' does not have a field named '{}'",
+                        type_def.name.0, member.member.0
                     ),
                     member.member.1,
                 );
@@ -1192,7 +1146,7 @@ impl<'hir> TypeChecker<'hir> {
             self.errors.add(
                 format!(
                     "The type '{}' has {} generics, but {} were provided",
-                    def.name().0,
+                    def.name.0,
                     def_generics_len,
                     generics.len()
                 ),
@@ -1371,6 +1325,11 @@ fn extract_generic_constraints(
     def_span: Span,
     constraints: &mut GenericConstraints,
 ) {
+    macro_rules! extract {
+        ($value:expr, $def:expr) => {
+            extract_generic_constraints($value, value_span, $def, def_span, constraints)
+        };
+    }
     if !value_type.is_known() || !def_type.is_known() {
         return;
     }
@@ -1382,13 +1341,7 @@ fn extract_generic_constraints(
                 .push((def_type.clone(), def_span));
         }
         (Type::List(value_element), Type::List(def_element)) => {
-            extract_generic_constraints(
-                value_element,
-                value_span,
-                def_element,
-                def_span,
-                constraints,
-            );
+            extract!(value_element, def_element)
         }
         (
             Type::Map {
@@ -1400,8 +1353,8 @@ fn extract_generic_constraints(
                 value: def_value,
             },
         ) => {
-            extract_generic_constraints(value_key, value_span, def_key, def_span, constraints);
-            extract_generic_constraints(value_value, value_span, def_value, def_span, constraints);
+            extract!(value_key, def_key);
+            extract!(value_value, def_value);
         }
         (
             Type::Named {
@@ -1414,13 +1367,7 @@ fn extract_generic_constraints(
             },
         ) if *value_id != TypeId::UNKNOWN && value_id == def_id => {
             for (value_generic, def_generic) in std::iter::zip(value_generics, def_generics) {
-                extract_generic_constraints(
-                    value_generic,
-                    value_span,
-                    def_generic,
-                    def_span,
-                    constraints,
-                );
+                extract!(value_generic, def_generic);
             }
         }
         _ => {}
@@ -1506,7 +1453,7 @@ impl std::fmt::Display for Display<'_, &'_ Type> {
                 if *id == TypeId::UNKNOWN {
                     f.write_str("unknown")?;
                 } else {
-                    write!(f, "{}", types[id.get()].name().0)?;
+                    write!(f, "{}", types[id.get()].name.0)?;
                 }
                 if !generics.is_empty() {
                     f.write_str("<")?;

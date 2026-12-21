@@ -36,10 +36,10 @@ impl Package {
                 .insert(func.name.0, (func.id, func.name.1));
         }
         for r#type in &typed_hir.types {
-            debug_assert_ne!(r#type.source_id(), SourceId::DEFAULT);
-            modules[r#type.source_id().get()].type_map.insert(
-                r#type.name().0,
-                (r#type.id(), r#type.name().1, r#type.generics().len()),
+            debug_assert_ne!(r#type.source_id, SourceId::DEFAULT);
+            modules[r#type.source_id.get()].type_map.insert(
+                r#type.name.0,
+                (r#type.id, r#type.name.1, r#type.generics.len()),
             );
         }
         for global in &typed_hir.globals {
@@ -95,14 +95,16 @@ impl Package {
             let types = typed_hir
                 .types
                 .iter()
-                .map(|r#type| match r#type {
-                    typed_hir::TypeDef::Struct(typed_hir::Struct {
+                .map(|r#type| {
+                    let typed_hir::TypeDef {
                         id,
                         source_id,
                         name,
                         generics,
+                        variants,
                         fields,
-                    }) => typed_hir::TypeDef::Struct(typed_hir::Struct {
+                    } = r#type;
+                    hir::TypeDef {
                         id: *id,
                         source_id: *source_id,
                         name: map_name(name),
@@ -114,18 +116,6 @@ impl Package {
                                 r#type: r#type.clone(),
                             })
                             .collect(),
-                    }),
-                    typed_hir::TypeDef::Enum(typed_hir::Enum {
-                        id,
-                        source_id,
-                        name,
-                        generics,
-                        variants,
-                    }) => typed_hir::TypeDef::Enum(typed_hir::Enum {
-                        id: *id,
-                        source_id: *source_id,
-                        name: map_name(name),
-                        generics: generics.iter().map(&mut map_name).collect(),
                         variants: variants
                             .iter()
                             .map(|typed_hir::Variant { name, payload }| typed_hir::Variant {
@@ -133,7 +123,7 @@ impl Package {
                                 payload: payload.clone(),
                             })
                             .collect(),
-                    }),
+                    }
                 })
                 .collect();
             let globals = typed_hir
@@ -343,45 +333,33 @@ impl Package {
             dependencies_start_funcs.push(map_mir_func(self.mir.funcs.last().unwrap()));
         }
         for type_def in &self.types {
-            types.push(match type_def {
-                typed_hir::TypeDef::Struct(typed_hir::Struct {
-                    id: _,
-                    source_id,
-                    name,
-                    generics,
-                    fields,
-                }) => hir::TypeDef::Struct(hir::Struct {
-                    id: TypeId(types.len()),
-                    source_id: map_source(*source_id),
-                    name: map_name(name),
-                    generics: generics.iter().map(map_name).collect(),
-                    fields: fields
-                        .iter()
-                        .map(|typed_hir::Field { name, r#type }| hir::Field {
-                            name: map_name(name),
-                            r#type: map_spanned_type(r#type),
-                        })
-                        .collect(),
-                }),
-                typed_hir::TypeDef::Enum(typed_hir::Enum {
-                    id: _,
-                    source_id,
-                    name,
-                    generics,
-                    variants,
-                }) => hir::TypeDef::Enum(hir::Enum {
-                    id: TypeId(types.len()),
-                    source_id: map_source(*source_id),
-                    name: map_name(name),
-                    generics: generics.iter().map(map_name).collect(),
-                    variants: variants
-                        .iter()
-                        .map(|typed_hir::Variant { name, payload }| hir::Variant {
-                            name: map_name(name),
-                            payload: payload.as_ref().map(map_spanned_type),
-                        })
-                        .collect(),
-                }),
+            let typed_hir::TypeDef {
+                id: _,
+                source_id,
+                name,
+                generics,
+                variants,
+                fields,
+            } = type_def;
+            types.push(hir::TypeDef {
+                id: TypeId(types.len()),
+                source_id: map_source(*source_id),
+                name: map_name(name),
+                generics: generics.iter().map(map_name).collect(),
+                fields: fields
+                    .iter()
+                    .map(|typed_hir::Field { name, r#type }| hir::Field {
+                        name: map_name(name),
+                        r#type: map_spanned_type(r#type),
+                    })
+                    .collect(),
+                variants: variants
+                    .iter()
+                    .map(|typed_hir::Variant { name, payload }| hir::Variant {
+                        name: map_name(name),
+                        payload: payload.as_ref().map(map_spanned_type),
+                    })
+                    .collect(),
             });
         }
         for global in &self.globals {

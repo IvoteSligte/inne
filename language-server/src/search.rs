@@ -93,42 +93,30 @@ pub fn global_find(main_func_id: FuncId, global: &Global, f: &mut impl FnMut(Spa
 }
 
 pub fn type_def_find(type_def: &TypeDef, f: &mut impl FnMut(Span, Id, bool)) {
-    match type_def {
-        TypeDef::Struct(Struct {
-            id,
-            source_id: _,
-            name,
-            generics,
-            fields,
-        }) => {
-            f(name.1, Id::TypeDef(*id), true);
-            generics_find(generics, f);
-            fields
-                .iter()
-                .enumerate()
-                .for_each(|(index, Field { name, r#type })| {
-                    f(name.1, Id::Field(index), true);
-                    type_find(r#type, f);
-                });
-        }
-        TypeDef::Enum(Enum {
-            id,
-            source_id: _,
-            name,
-            generics,
-            variants,
-        }) => {
-            f(name.1, Id::TypeDef(*id), true);
-            generics_find(generics, f);
-            variants
-                .iter()
-                .enumerate()
-                .for_each(|(index, Variant { name, payload })| {
-                    f(name.1, Id::Variant(index), true);
-                    payload.as_ref().inspect(|payload| type_find(payload, f));
-                });
-        }
-    }
+    let TypeDef {
+        id,
+        source_id: _,
+        name,
+        generics,
+        variants,
+        fields,
+    } = type_def;
+    f(name.1, Id::TypeDef(*id), true);
+    generics_find(generics, f);
+    fields
+        .iter()
+        .enumerate()
+        .for_each(|(index, Field { name, r#type })| {
+            f(name.1, Id::Field(index), true);
+            type_find(r#type, f);
+        });
+    variants
+        .iter()
+        .enumerate()
+        .for_each(|(index, Variant { name, payload })| {
+            f(name.1, Id::Variant(index), true);
+            payload.as_ref().inspect(|payload| type_find(payload, f));
+        });
 }
 
 // TODO: accurately determine and match list element, map key/value and named type generic spans
@@ -277,9 +265,10 @@ pub fn expr_find_inner(
             expr_find!(key);
             expr_find!(value);
         }),
-        Expr::StructLiteral(StructLiteral {
+        Expr::TypeLiteral(TypeLiteral {
             type_id,
             name,
+            variant,
             fields,
         }) => {
             f(name.1, Id::TypeDef(*type_id), false);
@@ -290,17 +279,13 @@ pub fn expr_find_inner(
                     f(name.1, Id::Field(index), false);
                     expr_find!(value);
                 });
-        }
-        Expr::VariantLiteral(VariantLiteral {
-            type_id,
-            variant_index,
-            enum_name,
-            name,
-            payload,
-        }) => {
-            f(enum_name.1, Id::TypeDef(*type_id), false);
-            f(name.1, Id::Variant(*variant_index), false);
-            payload.as_ref().inspect(|payload| expr_find!(payload));
+            if let Some(variant) = variant {
+                f(name.1, Id::Variant(variant.index), false);
+                variant
+                    .payload
+                    .as_ref()
+                    .inspect(|payload| expr_find!(payload));
+            }
         }
         Expr::Index(Index { expr, index }) => {
             expr_find!(expr);

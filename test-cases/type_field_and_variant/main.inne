@@ -1,0 +1,11 @@
+
+type FileError {
+    DoesNotExist
+    AlreadyExists
+
+    path: string
+}
+
+print(FileError:DoesNotExist:{
+    path: "./file.txt"
+})

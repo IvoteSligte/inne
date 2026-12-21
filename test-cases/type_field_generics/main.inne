@@ -1,5 +1,5 @@
 
-struct Pair<L, R>{
+type Pair<L, R>{
     left: L,
     right: R,
 }
@@ -10,5 +10,4 @@ print(Pair:{
 })
 
 var pair = Pair:{ left: true, right: false }
-
 print(pair, pair.left, pair.right)

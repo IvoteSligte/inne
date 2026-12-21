@@ -46,9 +46,21 @@ impl std::fmt::Display for Constant {
                 f.write_str("}")
             }
             Constant::Range { start, end } => write!(f, "{start}..{end}"),
-            Constant::Struct { type_id, fields } => {
+            Constant::Type {
+                type_id,
+                variant,
+                fields,
+            } => {
                 write!(f, "_{}", type_id.get())?;
-                f.write_str("{")?;
+                if let Some(variant) = variant {
+                    write!(f, ":{}", variant.index)?;
+                    if let Some(payload) = variant.payload.as_ref() {
+                        f.write_str("(")?;
+                        payload.fmt(f)?;
+                        f.write_str(")")?;
+                    }
+                }
+                f.write_str(":{")?;
                 for (i, value) in fields.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -56,20 +68,6 @@ impl std::fmt::Display for Constant {
                     value.fmt(f)?;
                 }
                 f.write_str("}")
-            }
-            Constant::Enum {
-                type_id,
-                variant_index,
-                payload,
-            } => {
-                write!(f, "_{}::", type_id.get())?;
-                write!(f, "{}", variant_index)?;
-                if let Some(payload) = payload.as_ref() {
-                    f.write_str("(")?;
-                    payload.fmt(f)?;
-                    f.write_str(")")?;
-                }
-                Ok(())
             }
         }
     }
@@ -209,21 +207,21 @@ impl std::fmt::Display for Stmt {
             Range { start, end } => write!(f, "Range(_{}, _{})", start, end),
             IntoIter(iter) => write!(f, "IntoIter(_{})", iter),
             Next { target, iter } => write!(f, "Next(_{}, _{})", target, iter),
-            Struct { type_id, fields } => {
-                write!(f, "Struct(type {}", type_id)?;
-                for field in fields {
-                    write!(f, ", {}", field)?;
-                }
-                write!(f, ")")
-            }
-            Enum {
+            Type {
                 type_id,
-                variant_index,
-                payload,
+                variant,
+                fields,
             } => {
-                write!(f, "Enum(type {}, variant {}", type_id, variant_index)?;
-                if let Some(payload) = payload {
-                    write!(f, ", _{}", payload)?;
+                write!(f, "TypeValue(type {}", type_id)?;
+                if let Some(variant) = variant {
+                    write!(f, ", variant {}", variant.index)?;
+                    if let Some(payload) = &variant.payload {
+                        write!(f, ", payload _{}", payload)?;
+                    }
+                    write!(f, ")")?;
+                }
+                for field in fields {
+                    write!(f, ", field _{}", field)?;
                 }
                 write!(f, ")")
             }

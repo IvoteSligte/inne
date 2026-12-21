@@ -101,26 +101,13 @@ impl Override<'_> {
                 }
                 self.block(body);
             }
-            Stmt::Struct(Struct {
-                name,
-                generics,
-                fields,
-            }) => {
-                self.set(tt::STRUCT, name.1);
-                for generic in generics {
-                    self.set(tt::TYPE, generic.1);
-                }
-                for Field { name, r#type } in fields {
-                    self.set(tt::PROPERTY, name.1);
-                    self.r#type(r#type.1);
-                }
-            }
-            Stmt::Enum(Enum {
+            Stmt::TypeDef(TypeDef {
                 name,
                 generics,
                 variants,
+                fields,
             }) => {
-                self.set(tt::ENUM, name.1);
+                self.set(tt::STRUCT, name.1);
                 for generic in generics {
                     self.set(tt::TYPE, generic.1);
                 }
@@ -129,6 +116,10 @@ impl Override<'_> {
                     if let Some(payload) = payload.as_ref() {
                         self.r#type(payload.1);
                     }
+                }
+                for Field { name, r#type } in fields {
+                    self.set(tt::PROPERTY, name.1);
+                    self.r#type(r#type.1);
                 }
             }
             Stmt::Global(Global { name: _, value }) => {
@@ -244,22 +235,21 @@ impl Override<'_> {
                 self.expr(&expr);
                 self.expr(&index);
             }
-            Expr::StructLiteral(StructLiteral { name, fields }) => {
+            Expr::TypeLiteral(TypeLiteral {
+                name,
+                variant,
+                fields,
+            }) => {
                 self.set(tt::STRUCT, name.1);
+                if let Some(VariantLiteral { name, payload }) = variant {
+                    self.set(tt::ENUM_MEMBER, name.1);
+                    if let Some(payload) = payload.as_ref() {
+                        self.expr(payload);
+                    }
+                }
                 for FieldLiteral { name, value } in fields {
                     self.set(tt::PROPERTY, name.1);
                     self.expr(value);
-                }
-            }
-            Expr::VariantLiteral(VariantLiteral {
-                enum_name,
-                name,
-                payload,
-            }) => {
-                self.set(tt::ENUM, enum_name.1);
-                self.set(tt::ENUM_MEMBER, name.1);
-                if let Some(payload) = payload.as_ref() {
-                    self.expr(payload);
                 }
             }
             Expr::Member(Member { expr, member }) => {

@@ -1,7 +1,7 @@
 use crate::{
     Mir, Value,
     mir::*,
-    value::{self, Int, ValueOrPtr, create_pointer},
+    value::{self, Int, ValueOrPtr},
 };
 
 const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
@@ -309,26 +309,26 @@ impl<'ir> Interpreter<'ir> {
                 },
                 _ => unreachable!(),
             },
-            Op::Struct { type_id, fields } => Value::new_struct(value::Struct {
+            Op::Type {
+                type_id,
+                variant,
+                fields,
+            } => Value::new_type(value::Type {
                 type_id: *type_id,
+                variant: variant
+                    .as_ref()
+                    .map(|Variant { index, payload }| value::Variant {
+                        index: *index,
+                        payload: payload.map(|local_id| self.get_local(local_id).clone()),
+                    }),
                 fields: fields
                     .iter()
                     .map(|local_id| self.get_local(*local_id).clone())
                     .collect(),
             })
             .into(),
-            Op::Enum {
-                type_id,
-                variant_index,
-                payload,
-            } => Value::new_enum(value::Enum {
-                type_id: *type_id,
-                variant_index: *variant_index,
-                payload: payload.map(|local_id| self.get_local(local_id).clone()),
-            })
-            .into(),
             Op::Member { expr, field_index } => match self.get_local(*expr) {
-                Value::Struct(ptr) => ValueOrPtr::FieldPtr {
+                Value::Type(ptr) => ValueOrPtr::FieldPtr {
                     ptr: ptr.clone(),
                     field_index: *field_index,
                 },
@@ -338,13 +338,23 @@ impl<'ir> Interpreter<'ir> {
                 expr,
                 variant_index,
             } => match self.get_local(*expr) {
-                Value::Enum(ptr) => {
-                    Value::Bool(ptr.borrow().variant_index == *variant_index).into()
+                Value::Type(ptr) => {
+                    let value = ptr.borrow();
+                    let variant = value.variant.as_ref().unwrap();
+                    Value::Bool(variant.index == *variant_index).into()
                 }
                 _ => unreachable!(),
             },
             Op::GetPayload(expr) => match self.get_local(*expr) {
-                Value::Enum(ptr) => ptr.borrow().payload.clone().unwrap().into(),
+                Value::Type(ptr) => ptr
+                    .borrow()
+                    .variant
+                    .as_ref()
+                    .unwrap()
+                    .payload
+                    .clone()
+                    .unwrap()
+                    .into(),
                 _ => unreachable!(),
             },
             Op::PointToLocal(local_id) => ValueOrPtr::Ptr(self.frame_start + local_id.get()),
@@ -353,7 +363,7 @@ impl<'ir> Interpreter<'ir> {
                 field_index,
             } => ValueOrPtr::FieldPtr {
                 ptr: match self.get_local(*r#struct) {
-                    Value::Struct(ptr) => ptr.clone(),
+                    Value::Type(ptr) => ptr.clone(),
                     _ => unreachable!(),
                 },
                 field_index: *field_index,
@@ -481,44 +491,40 @@ impl<'ir> Interpreter<'ir> {
                 }
                 write!(f, "}}")
             }
-            Value::Struct(ptr) => {
-                let r#struct = ptr.borrow();
-                let TypeInfo::Struct { name, field_names } = &self.types[r#struct.type_id.get()]
-                else {
-                    unreachable!();
-                };
-                debug_assert_eq!(field_names.len(), r#struct.fields.len());
-                write!(f, "{}:{{", name)?;
-                if !field_names.is_empty() {
-                    write!(f, " ")?;
-                    for (i, (name, value)) in
-                        std::iter::zip(field_names, &r#struct.fields).enumerate()
-                    {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{name}: ")?;
-                        self.write_value(f, value, true)?;
-                    }
-                    write!(f, " ")?;
-                }
-                write!(f, "}}")
-            }
-            Value::Enum(ptr) => {
-                let r#enum = ptr.borrow();
-                let TypeInfo::Enum {
+            Value::Type(ptr) => {
+                let value = ptr.borrow();
+                let TypeInfo {
                     name,
+                    field_names,
                     variant_names,
-                } = &self.types[r#enum.type_id.get()]
-                else {
-                    unreachable!();
-                };
-                debug_assert!(r#enum.variant_index < variant_names.len());
-                write!(f, "{}:{}", name, variant_names[r#enum.variant_index])?;
-                if let Some(payload) = r#enum.payload.as_ref() {
-                    write!(f, "(")?;
-                    self.write_value(f, &payload, true)?;
-                    write!(f, ")")?;
+                } = &self.types[value.type_id.get()];
+                debug_assert_eq!(field_names.len(), value.fields.len());
+                write!(f, "{}", name)?;
+                if let Some(variant) = &value.variant {
+                    debug_assert!(variant.index < variant_names.len());
+                    write!(f, ":{}", variant_names[variant.index])?;
+                    if let Some(payload) = &variant.payload {
+                        write!(f, "(")?;
+                        self.write_value(f, &payload, true)?;
+                        write!(f, ")")?;
+                    }
+                }
+                if value.variant.is_none() || !field_names.is_empty() {
+                    write!(f, ":{{")?;
+                    if !field_names.is_empty() {
+                        write!(f, " ")?;
+                        for (i, (name, value)) in
+                            std::iter::zip(field_names, &value.fields).enumerate()
+                        {
+                            if i > 0 {
+                                write!(f, ", ")?;
+                            }
+                            write!(f, "{name}: ")?;
+                            self.write_value(f, value, true)?;
+                        }
+                        write!(f, " ")?;
+                    }
+                    write!(f, "}}")?;
                 }
                 Ok(())
             }
@@ -598,27 +604,23 @@ impl<'ir> Interpreter<'ir> {
                 start: *start,
                 end: *end,
             },
-            Value::Struct(ptr) => {
-                let r#struct = ptr.borrow();
-                Value::Struct(create_pointer(value::Struct {
-                    type_id: r#struct.type_id,
-                    fields: r#struct
+            Value::Type(ptr) => {
+                let value = ptr.borrow();
+                Value::new_type(value::Type {
+                    type_id: value.type_id,
+                    fields: value
                         .fields
                         .iter()
                         .map(|field| self.deepcopy_value(field))
                         .collect(),
-                }))
-            }
-            Value::Enum(ptr) => {
-                let r#enum = ptr.borrow();
-                Value::Enum(create_pointer(value::Enum {
-                    type_id: r#enum.type_id,
-                    variant_index: r#enum.variant_index,
-                    payload: r#enum
-                        .payload
-                        .as_ref()
-                        .map(|payload| self.deepcopy_value(payload)),
-                }))
+                    variant: value.variant.as_ref().map(|variant| value::Variant {
+                        index: variant.index,
+                        payload: variant
+                            .payload
+                            .as_ref()
+                            .map(|payload| self.deepcopy_value(payload)),
+                    }),
+                })
             }
         }
     }

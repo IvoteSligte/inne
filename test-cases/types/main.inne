@@ -1,5 +1,5 @@
-// Struct definition, construction, and field access.
-struct Point {
+// Type definition, construction, and field access.
+type Point {
     x: int,
     y: int,
 }

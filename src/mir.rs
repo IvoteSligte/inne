@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::{Context, Error, Errors, StringSegment, SymbolId, TypedHir, typed_hir as thir};
 
 pub use crate::{
-    typed_hir::{FuncId, GlobalId, Struct, TypeId},
+    typed_hir::{FuncId, GlobalId, TypeDef, TypeId},
     value::Constant,
 };
 
@@ -27,37 +27,27 @@ pub struct Mir {
     pub num_globals: usize,
 }
 
-pub enum TypeInfo {
-    Struct {
-        name: String,
-        field_names: Vec<String>,
-    },
-    Enum {
-        name: String,
-        variant_names: Vec<String>,
-    },
+pub struct TypeInfo {
+    pub name: String,
+    pub field_names: Vec<String>,
+    pub variant_names: Vec<String>,
 }
 
 // Requires an active context.
 impl From<&thir::TypeDef> for TypeInfo {
-    fn from(value: &thir::TypeDef) -> Self {
-        match value {
-            thir::TypeDef::Struct(r#struct) => TypeInfo::Struct {
-                name: r#struct.name.0.to_string(),
-                field_names: r#struct
-                    .fields
-                    .iter()
-                    .map(|field| field.name.0.to_string())
-                    .collect(),
-            },
-            thir::TypeDef::Enum(r#enum) => TypeInfo::Enum {
-                name: r#enum.name.0.to_string(),
-                variant_names: r#enum
-                    .variants
-                    .iter()
-                    .map(|variant| variant.name.0.to_string())
-                    .collect(),
-            },
+    fn from(type_def: &thir::TypeDef) -> Self {
+        TypeInfo {
+            name: type_def.name.0.to_string(),
+            field_names: type_def
+                .fields
+                .iter()
+                .map(|field| field.name.0.to_string())
+                .collect(),
+            variant_names: type_def
+                .variants
+                .iter()
+                .map(|variant| variant.name.0.to_string())
+                .collect(),
         }
     }
 }
@@ -175,18 +165,14 @@ pub enum Op {
         expr: LocalId,
         index: LocalId,
     },
-    Struct {
+    Type {
         type_id: TypeId,
+        variant: Option<Variant>,
         fields: Vec<LocalId>,
     },
     Member {
         expr: LocalId,
         field_index: usize,
-    },
-    Enum {
-        type_id: TypeId,
-        variant_index: usize,
-        payload: Option<LocalId>,
     },
     IsVariant {
         expr: LocalId,
@@ -239,6 +225,12 @@ pub struct Pair {
 pub struct Stmt {
     pub local_id: LocalId,
     pub op: Op,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Variant {
+    pub index: usize,
+    pub payload: Option<LocalId>,
 }
 
 pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> (Option<Mir>, Vec<Error>) {
@@ -657,38 +649,33 @@ impl Constructor {
                 let index = self.map_expr(&index.0, New, builder);
                 builder.push_op(Op::Index { expr, index }, target)
             }
-            thir::Expr::StructLiteral(thir::StructLiteral {
+            thir::Expr::TypeLiteral(thir::TypeLiteral {
                 type_id,
                 name: _,
+                variant,
                 fields,
             }) => {
+                let variant = variant.as_ref().map(
+                    |thir::VariantLiteral {
+                         index,
+                         name: _,
+                         payload,
+                     }| Variant {
+                        index: *index,
+                        payload: payload
+                            .as_ref()
+                            .map(|payload| self.map_expr(&payload.0, New, builder)),
+                    },
+                );
                 let fields = fields
                     .iter()
                     .map(|field| self.map_expr(&field.value.0, New, builder))
                     .collect();
                 builder.push_op(
-                    Op::Struct {
+                    Op::Type {
                         type_id: *type_id,
+                        variant,
                         fields,
-                    },
-                    target,
-                )
-            }
-            thir::Expr::VariantLiteral(thir::VariantLiteral {
-                type_id,
-                variant_index,
-                enum_name: _,
-                name: _,
-                payload,
-            }) => {
-                let payload = payload
-                    .as_ref()
-                    .map(|payload| self.map_expr(&payload.0, New, builder));
-                builder.push_op(
-                    Op::Enum {
-                        type_id: *type_id,
-                        variant_index: *variant_index,
-                        payload,
                     },
                     target,
                 )

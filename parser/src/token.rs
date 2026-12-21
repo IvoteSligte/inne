@@ -20,8 +20,7 @@ pub enum Token {
     In,
     Import,
     Use,
-    Struct,
-    Enum,
+    Type,
     Ref,
     To,
     // Tokens with stored data
@@ -94,8 +93,7 @@ impl Token {
                 | In
                 | Import
                 | Use
-                | Struct
-                | Enum
+                | Type
                 | Ref
                 | And
                 | Or
@@ -155,8 +153,7 @@ impl std::fmt::Display for Token {
             In => "in",
             Import => "import",
             Use => "use",
-            Struct => "struct",
-            Enum => "enum",
+            Type => "type",
             Ref => "ref",
             To => "to",
             Ident(ident) => return ident.with(|str| f.write_str(str)),

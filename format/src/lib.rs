@@ -162,8 +162,7 @@ impl Format for Stmt {
         use Stmt::*;
         delegate!(self, f,
             Func,
-            Struct,
-            Enum,
+            TypeDef,
             Global,
             VarDef,
             Assign,
@@ -263,14 +262,18 @@ impl Format for Param {
     }
 }
 
-impl Format for Struct {
+impl Format for TypeDef {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
-        f.put_keyword(Token::Struct)?;
+        f.put_keyword(Token::Type)?;
         self.name.fmt(f)?;
         write_generics!(f, self.generics);
         f.put_space()?;
-        if !self.fields.is_empty() {
+        if !self.variants.is_empty() || !self.fields.is_empty() {
             f.put_indent_lbrace()?;
+            for variant in &self.variants {
+                variant.fmt(f)?;
+                f.put_newline()?;
+            }
             for field in &self.fields {
                 field.fmt(f)?;
                 f.put_newline()?;
@@ -286,26 +289,6 @@ impl Format for Struct {
 impl Format for Field {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         write_key_value(f, self.name, &self.r#type)
-    }
-}
-
-impl Format for Enum {
-    fn fmt(&self, f: &mut Writer<'_>) -> Result {
-        f.put_keyword(Token::Enum)?;
-        self.name.fmt(f)?;
-        write_generics!(f, self.generics);
-        f.put_space()?;
-        if !self.variants.is_empty() {
-            f.put_indent_lbrace()?;
-            for variant in &self.variants {
-                variant.fmt(f)?;
-                f.put_newline()?;
-            }
-            f.put_dedent_rbrace()
-        } else {
-            f.put(Token::LBrace)?;
-            f.put(Token::RBrace)
-        }
     }
 }
 
@@ -356,8 +339,7 @@ impl Format for Expr {
             List,
             EmptyMap,
             Map,
-            StructLiteral,
-            VariantLiteral,
+            TypeLiteral,
             Index,
             Member,
             Range,
@@ -506,15 +488,21 @@ impl Format for Pair {
     }
 }
 
-impl Format for StructLiteral {
+impl Format for TypeLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         f.put(Token::Colon)?;
-        f.put(Token::LBrace)?;
-        f.put_space()?;
-        write_comma_separated(f, &self.fields)?;
-        f.put_space()?;
-        f.put(Token::RBrace)
+        if let Some(variant) = &self.variant {
+            variant.fmt(f)?;
+        }
+        if self.variant.is_none() || !self.fields.is_empty() {
+            f.put(Token::LBrace)?;
+            f.put_space()?;
+            write_comma_separated(f, &self.fields)?;
+            f.put_space()?;
+            f.put(Token::RBrace)?;
+        }
+        Ok(())
     }
 }
 
@@ -526,7 +514,6 @@ impl Format for FieldLiteral {
 
 impl Format for VariantLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
-        self.enum_name.fmt(f)?;
         f.put(Token::Colon)?;
         self.name.fmt(f)?;
         if let Some(payload) = self.payload.as_ref() {

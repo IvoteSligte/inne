@@ -4,6 +4,7 @@ use crate::{Context, Span, Spanned, SpannedToken, Token, ast::*};
 // TODO: list/map/struct/enum pattern matching in variable declarations
 // TODO: when an invalid token is encountered, use self.src[self.end].1 as error span if it is on the same line,
 //       otherwise use a span at the end of self.src[self.end - 1]
+// TODO: allow 'type' as variable name
 
 pub type ParseError = (String, Span);
 
@@ -259,15 +260,17 @@ impl<'parent> Parser<'parent> {
     }
 
     fn field(&mut self) -> Option<Field> {
-        let name = self.ident()?;
-        let _ = self.take_if_eq(Token::Colon);
-        let r#type = self.must("field type", |s| s.r#type())?;
-        Some(Field { name, r#type })
+        self.atomic(|s| {
+            let name = s.ident()?;
+            s.take_if_eq(Token::Colon)?;
+            let r#type = s.must("field type", |s| s.r#type())?;
+            Some(Field { name, r#type })
+        })
     }
 
     fn variant(&mut self) -> Option<Variant> {
-        let name = self.ident()?;
         self.atomic(|s| {
+            let name = s.ident()?;
             let payload = s
                 .delimited_by(PARENS, |s| s.must("payload type", |s| s.r#type()))
                 .flatten();
@@ -314,30 +317,35 @@ impl<'parent> Parser<'parent> {
         }))
     }
 
-    fn r#struct(&mut self) -> Option<Stmt> {
-        self.take_if_eq(Token::Struct)?;
-        let name = self.must("struct name", |s| s.ident())?;
+    fn type_def(&mut self) -> Option<Stmt> {
+        enum Item {
+            Field(Field),
+            Variant(Variant),
+        }
+        self.take_if_eq(Token::Type)?;
+        let name = self.must("type name", |s| s.ident())?;
         let generics = self.generics();
-        let fields = self.must("struct fields", |s| {
-            s.delimited_by(BRACES, |s| s.separated_by_default(Parser::field))
+        let items = self.must("fields and variants", |s| {
+            s.delimited_by(BRACES, |s| {
+                s.separated_by_default(|s| {
+                    s.field()
+                        .map(Item::Field)
+                        .or_else(|| s.variant().map(Item::Variant))
+                })
+            })
         })?;
-        Some(Stmt::Struct(Struct {
+        let mut fields = Vec::new();
+        let mut variants = Vec::new();
+        for item in items {
+            match item {
+                Item::Field(field) => fields.push(field),
+                Item::Variant(variant) => variants.push(variant),
+            }
+        }
+        Some(Stmt::TypeDef(TypeDef {
             name,
             generics,
             fields,
-        }))
-    }
-
-    fn r#enum(&mut self) -> Option<Stmt> {
-        self.take_if_eq(Token::Enum)?;
-        let name = self.must("enum name", |s| s.ident())?;
-        let generics = self.generics();
-        let variants = self.must("enum variants", |s| {
-            s.delimited_by(BRACES, |s| s.separated_by_default(Parser::variant))
-        })?;
-        Some(Stmt::Enum(Enum {
-            name,
-            generics,
             variants,
         }))
     }
@@ -471,8 +479,7 @@ impl<'parent> Parser<'parent> {
     fn stmt(&mut self) -> Option<Stmt> {
         self.import()
             .or_else(|| self.func())
-            .or_else(|| self.r#struct())
-            .or_else(|| self.r#enum())
+            .or_else(|| self.type_def())
             .or_else(|| self.global_def())
             .or_else(|| self.var_def())
             .or_else(|| self.r#if())
@@ -529,7 +536,7 @@ impl<'parent> Parser<'parent> {
     }
 
     // TODO: make specifying only one type instead of {<key, value>} report a nice error message
-    fn map_(&mut self) -> Option<SpannedExpr> {
+    fn map(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             s.delimited_by(BRACES, |s| {
                 let pairs = s.separated_by_default(|s| {
@@ -559,11 +566,35 @@ impl<'parent> Parser<'parent> {
         })
     }
 
-    fn struct_literal(&mut self) -> Option<SpannedExpr> {
+    fn type_literal(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let name = s.ident()?;
+            let variant = s.variant_literal_suffix();
+            let fields = s.struct_literal_suffix();
+            if variant.is_none() && fields.is_none() {
+                return None;
+            }
+            Some(Expr::TypeLiteral(TypeLiteral {
+                name,
+                variant,
+                fields: fields.unwrap_or(Vec::new()),
+            }))
+        })
+    }
+
+    fn variant_literal_suffix(&mut self) -> Option<VariantLiteral> {
+        self.atomic(|s| {
             s.take_if_eq(Token::Colon)?;
-            let fields = s.delimited_by(BRACES, |s| {
+            let name = s.ident()?;
+            let payload = s.delimited_by(PARENS, Parser::expr).flatten().map(Box::new);
+            Some(VariantLiteral { name, payload })
+        })
+    }
+
+    fn struct_literal_suffix(&mut self) -> Option<Vec<FieldLiteral>> {
+        self.atomic(|s| {
+            s.take_if_eq(Token::Colon)?;
+            s.delimited_by(BRACES, |s| {
                 s.separated_by_default(|s| {
                     let name = s.ident()?;
                     let value = match s.take_if_eq(Token::Colon) {
@@ -573,22 +604,7 @@ impl<'parent> Parser<'parent> {
                     };
                     Some(FieldLiteral { name, value })
                 })
-            })?;
-            Some(Expr::StructLiteral(StructLiteral { name, fields }))
-        })
-    }
-
-    fn variant_literal(&mut self) -> Option<SpannedExpr> {
-        self.atomic_spanned(|s| {
-            let enum_name = s.ident()?;
-            s.take_if_eq(Token::Colon)?;
-            let name = s.ident()?;
-            let payload = s.delimited_by(PARENS, Parser::expr).flatten().map(Box::new);
-            Some(Expr::VariantLiteral(VariantLiteral {
-                enum_name,
-                name,
-                payload,
-            }))
+            })
         })
     }
 
@@ -620,9 +636,8 @@ impl<'parent> Parser<'parent> {
     fn atom(&mut self) -> Option<SpannedExpr> {
         self.call()
             .or_else(|| self.list())
-            .or_else(|| self.map_())
-            .or_else(|| self.struct_literal())
-            .or_else(|| self.variant_literal())
+            .or_else(|| self.map())
+            .or_else(|| self.type_literal())
             .or_else(|| self.delimited_by(PARENS, Parser::expr).flatten())
             .or_else(|| self.format_string())
             .or_else(|| {

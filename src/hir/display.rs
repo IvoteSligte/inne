@@ -223,33 +223,24 @@ impl std::fmt::Display for Expr {
             Expr::Bool(bool) => write!(f, "{bool}"),
             Expr::String(string) => write!(f, "{string:?}"),
             Expr::Char(char) => write!(f, "{char:?}"),
-            Expr::StructLiteral(StructLiteral {
+            Expr::TypeLiteral(TypeLiteral {
                 type_id,
                 name,
+                variant,
                 fields,
             }) => {
-                write!(f, "_{type_id} {} ", name.0)?;
-                f.write_str("{")?;
+                write!(f, "(type {type_id} {})", name.0)?;
+                if let Some(variant) = variant {
+                    write!(f, ":{}", variant.name.0)?;
+                    if let Some(payload) = &variant.payload {
+                        write!(f, "({})", payload.0)?;
+                    }
+                }
+                f.write_str(":{")?;
                 write_comma_separated(f, fields.iter())?;
                 f.write_str("}")
             }
-            Expr::VariantLiteral(VariantLiteral {
-                type_id,
-                variant_index,
-                enum_name,
-                name,
-                payload,
-            }) => {
-                write!(
-                    f,
-                    "_{type_id} {} :: _{variant_index} {}",
-                    enum_name.0, name.0
-                )?;
-                if let Some(payload) = payload {
-                    write!(f, "({})", payload.0)?;
-                }
-                Ok(())
-            }
+
             Expr::Member(Member { expr, member, .. }) => {
                 write!(f, "({}).{}", expr.0, member.0)
             }
