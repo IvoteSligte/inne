@@ -7,6 +7,19 @@ pub struct Symbols {
     list: Vec<String>,
 }
 
+impl Default for Symbols {
+    fn default() -> Self {
+        let mut _self = Self {
+            map: HashMap::new(),
+            list: Vec::new(),
+        };
+        for s in Self::BUILTIN {
+            _self.add(s);
+        }
+        _self
+    }
+}
+
 impl Symbols {
     pub const BUILTIN: &[&str] = &[
         "%start",
@@ -25,14 +38,7 @@ impl Symbols {
     ];
 
     pub fn new() -> Self {
-        let mut _self = Self {
-            map: HashMap::new(),
-            list: Vec::new(),
-        };
-        for s in Self::BUILTIN {
-            _self.add(s);
-        }
-        _self
+        Self::default()
     }
 
     fn add(&mut self, symbol: &str) -> SymbolId {

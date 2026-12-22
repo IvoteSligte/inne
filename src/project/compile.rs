@@ -4,16 +4,14 @@ use super::*;
 
 #[derive(Default)]
 pub struct CompilationState {
-    /// `Some` if `keep_sources` is set in the config.
-    pub sources: Option<Vec<Source>>,
     /// `Some` if `keep_tokens` is set in the config.
     /// For each source, if tokenization resulted in a valid list of tokens,
     /// then there is an entry for it in the hashmap.
-    pub tokens: Option<HashMap<String, Vec<SpannedToken>>>,
+    pub tokens: Option<HashMap<ModulePath, Vec<SpannedToken>>>,
     /// `Some` if `keep_asts` is set in the config.
     /// For each source, if parsing resulted in a valid AST,
     /// then there is an entry for it in the hashmap.
-    pub asts: Option<HashMap<String, Ast>>,
+    pub asts: Option<HashMap<ModulePath, Ast>>,
     /// `Some` if `keep_hir` is set in the config and converting the ASTs to HIR resulted
     /// in a valid HIR.
     pub hir: Option<Hir>,
@@ -33,15 +31,26 @@ impl CompilationState {
         config: CompilationStateConfig,
     ) -> Result<Self, PrecompileError> {
         let mut _self = Self::default();
+        _self.fill(ctx, project, config)?;
+        Ok(_self)
+    }
+
+    #[must_use]
+    fn fill(
+        &mut self,
+        ctx: &mut Context,
+        project: Project,
+        config: CompilationStateConfig,
+    ) -> Result<(), PrecompileError> {
         let (dependencies, errors) = compile_dependencies(ctx, &project.config)?;
-        _self.errors = errors;
-        if !_self.errors.is_empty() {
-            return Ok(_self);
+        self.errors = errors;
+        if !self.errors.is_empty() {
+            return Ok(());
         }
         macro_rules! return_if_stage {
             ($stage:ident) => {
                 if config.final_stage == CompilationStage::$stage {
-                    return Ok(_self);
+                    return Ok(());
                 }
             };
         }
@@ -49,37 +58,32 @@ impl CompilationState {
             // Adds errors to all_errors and returns if the operation fails.
             ($expr:expr) => {{
                 let (maybe, errors) = $expr;
-                _self.errors.extend(errors);
+                self.errors.extend(errors);
                 match maybe {
                     Some(value) => value,
-                    None => return Ok(_self),
+                    None => return Ok(()),
                 }
             }};
-        }
-        if config.keep_sources {
-            // TODO: remove this unnecessary clone
-            _self.sources = Some(project.sources.clone());
         }
         return_if_stage!(Sources);
         let mut asts = Vec::new();
         for source in project.sources {
-            let path = source.path.clone();
+            let path = source.module_path.clone();
             let source_id = ctx.sources.add(source);
             let tokens = r#try!(crate::lex(ctx, source_id));
             if config.keep_tokens {
                 // TODO: remove this unnecessary clone
-                _self
-                    .tokens
+                self.tokens
                     .get_or_insert_default()
                     .insert(path.clone(), tokens.clone());
             }
             if config.final_stage == CompilationStage::Tokens {
                 continue;
             }
-            let ast = r#try!(crate::parse(ctx, tokens));
+            let ast = r#try!(crate::parse(ctx, source_id, tokens));
             if config.keep_asts {
                 // TODO: remove this unnecessary clone
-                _self.asts.get_or_insert_default().insert(path, ast.clone());
+                self.asts.get_or_insert_default().insert(path, ast.clone());
             }
             asts.push((source_id, ast));
         }
@@ -89,21 +93,21 @@ impl CompilationState {
         let hir = r#try!(crate::construct_hir(ctx, ast_refs, &dependencies));
         if config.keep_hir {
             // TODO: remove this unnecessary clone (if final_stage < TypedHir)
-            _self.hir = Some(hir.clone());
+            self.hir = Some(hir.clone());
         }
         return_if_stage!(Hir);
         let typed_hir = r#try!(crate::construct_typed_hir(ctx, hir));
         if config.keep_typed_hir {
             // TODO: remove this unnecessary clone
-            _self.typed_hir = Some(typed_hir.clone());
+            self.typed_hir = Some(typed_hir.clone());
         }
         return_if_stage!(TypedHir);
         let mir = r#try!(crate::construct_mir(ctx, &typed_hir));
         if config.keep_mir {
-            _self.mir = Some(mir);
+            self.mir = Some(mir);
         }
         return_if_stage!(Mir);
-        Ok(_self)
+        Ok(())
     }
 }
 

@@ -1,7 +1,9 @@
 use std::fmt::{Result, Write};
 
 use indentify::*;
-use inne::{Context, Source, Spanned, SymbolId, Token, ast::*, lex, parse, parser::SpannedToken};
+use inne::{
+    Context, ModulePath, Source, Spanned, SymbolId, Token, ast::*, lex, parse, parser::SpannedToken,
+};
 
 // TODO: round-trip tests
 // TODO: keep comments written on the same line as a statement on the same line after formatting
@@ -727,12 +729,13 @@ impl Format for Loop {
 }
 
 /// Returns `None` on parsing failure and `Some(Err(_))` on write failure.
-pub fn format(source: String, mut dest: impl Write) -> Option<Result> {
+pub fn format(text: String, mut dest: impl Write) -> Option<Result> {
     let mut ctx = Context::new();
-    let source_len = source.len();
+    let source_len = text.len();
     let source_id = ctx.sources.add(Source {
-        path: "file.inne".to_string(),
-        text: source,
+        full_path: "format.inne".into(),
+        module_path: ModulePath::new("temp", "format"),
+        text,
     });
     let (maybe_tokens, errors) = lex(&mut ctx, source_id);
     if !errors.is_empty() {
@@ -741,7 +744,7 @@ pub fn format(source: String, mut dest: impl Write) -> Option<Result> {
     let Some(tokens) = maybe_tokens else {
         return None;
     };
-    let (maybe_ast, errors) = parse(&ctx, tokens.iter().copied());
+    let (maybe_ast, errors) = parse(&ctx, source_id, tokens.iter().copied());
     if !errors.is_empty() {
         return None;
     }

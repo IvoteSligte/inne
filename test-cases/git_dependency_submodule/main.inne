@@ -1,4 +1,4 @@
-import dependency/submodule/TypeDefinition
+import dependency/submodule: TypeDefinition
 
 print(TypeDefinition:{
     field: 10

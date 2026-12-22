@@ -13,10 +13,12 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
     let mut ctx = Context::new();
     let source_id = ctx.sources.add(file.source.clone());
     let (Some(tokens), _) = inne::lex(&mut ctx, source_id) else {
-        eprintln!("Semantic tokens: Failed to lex file '{}'.", file.path);
+        eprintln!(
+            "Semantic tokens: Failed to lex file '{}'.",
+            file.module_path
+        );
         return None;
     };
-
     // First pass reports tokens according to tokens.
     // Using a BTreeMap instead of HashMap to ensure ordering is retained.
     let mut semantic_tokens = ctx.with(|| {
@@ -39,7 +41,7 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
         }))
     });
     // Second pass overrides identifiers with their specialised types (if applicable)
-    if let (Some(parse_tree), _) = inne::parse(&ctx, tokens) {
+    if let (Some(parse_tree), _) = inne::parse(&ctx, source_id, tokens) {
         let mut r#override = Override(&mut semantic_tokens);
         for stmt in &parse_tree.stmts {
             r#override.stmt(stmt);
@@ -48,7 +50,10 @@ pub fn extract_semantic_tokens(file: &File) -> Option<Vec<SemanticToken>> {
         // TODO: Backup pass that uses token-only heuristics to determine token type.
         //       Example: `function(` makes `function` tt::FUNCTION.
 
-        eprintln!("Semantic tokens: Failed to parse file '{}'.", file.path);
+        eprintln!(
+            "Semantic tokens: Failed to parse file '{}'.",
+            file.module_path
+        );
     }
     let data =
         to_semantic_tokens(&file.source.text, semantic_tokens.into_values()).collect::<Vec<_>>();

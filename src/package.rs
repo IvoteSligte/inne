@@ -1,4 +1,4 @@
-use crate::{Context, Mir, Source, SourceId, Spanned, Symbols, TypedHir, hir, mir, typed_hir};
+use crate::{Context, Mir, SourceId, Spanned, Symbols, TypedHir, hir, mir, typed_hir};
 
 pub use crate::hir::{FuncId, GlobalId, TypeId};
 
@@ -176,19 +176,14 @@ impl Package {
             .ctx
             .sources
             .iter()
-            .map(|(_, source)| {
-                // FIXME: this can coincide with an existing submodule's path
-                //        maybe differentiating between sources should be done with absolute paths?
-                //        alternatively, packages could use a special prefix like '/',
-                //        although that does not resolve conflicts between packages with the same name
-                let path = format!("{}/{}", self.name, source.path);
-                match ctx.sources.find(&path) {
-                    Some(source_id) => source_id,
-                    None => ctx.sources.add(Source {
-                        path,
-                        text: source.text.clone(),
-                    }),
+            .map(|(_, source)| match ctx.sources.find(&source.module_path) {
+                Some(source_id) => {
+                    debug_assert!(ctx.with(|| {
+                        source_id.with(|existing_source| existing_source.text == source.text)
+                    }));
+                    source_id
                 }
+                None => ctx.sources.add(source.clone()),
             })
             .collect::<Vec<_>>();
         let map_source = |id: SourceId| {

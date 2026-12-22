@@ -41,12 +41,16 @@ macro_rules! eprint_on_error {
     }};
 }
 
-pub fn construct_tokens(ctx: &mut Context, source: SourceId) -> Option<Vec<SpannedToken>> {
-    eprint_on_error!(ctx, crate::lex(ctx, source))
+pub fn construct_tokens(ctx: &mut Context, source_id: SourceId) -> Option<Vec<SpannedToken>> {
+    eprint_on_error!(ctx, crate::lex(ctx, source_id))
 }
 
-pub fn construct_ast(ctx: &Context, tokens: impl IntoIterator<Item = SpannedToken>) -> Option<Ast> {
-    eprint_on_error!(ctx, crate::parse(ctx, tokens))
+pub fn construct_ast(
+    ctx: &Context,
+    source_id: SourceId,
+    tokens: impl IntoIterator<Item = SpannedToken>,
+) -> Option<Ast> {
+    eprint_on_error!(ctx, crate::parse(ctx, source_id, tokens))
 }
 
 pub fn construct_hir<'ir>(

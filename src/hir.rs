@@ -4,8 +4,8 @@ use std::{
 };
 
 use crate::{
-    Ast, Context, Error, Errors, Package, SourceId, Span, Spanned, StringSegment, SymbolId, ast,
-    is_root_module_path, mir, util::write_comma_separated, value::Int,
+    Ast, Context, Error, Errors, ModulePath, Package, SourceId, Span, Spanned, StringSegment,
+    SymbolId, ast, mir, util::write_comma_separated, value::Int,
 };
 
 pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
@@ -510,12 +510,12 @@ pub type TypeMap = HashMap<SymbolId, (TypeId, Span, usize)>;
 pub type GlobalMap = HashMap<SymbolId, (GlobalId, Span)>;
 
 pub struct Module<'ast> {
-    path: String,
+    path: ModulePath,
     source_id: SourceId,
     stmts: &'ast [ast::Stmt],
     /// `true` if this module is the root of its project.
     /// This is also `true` for dependencies' roots.
-    is_root: bool,
+    is_main: bool,
     is_dependency: bool,
     func_map: FuncMap,
     type_map: TypeMap,
@@ -524,9 +524,9 @@ pub struct Module<'ast> {
 
 impl<'ast> Module<'ast> {
     pub fn new(source_id: SourceId, ast: &'ast Ast) -> Self {
-        let (path, is_root) = Self::module_path_from_source(source_id);
+        let path = source_id.with(|source| source.module_path.clone());
         Self {
-            is_root,
+            is_main: path.is_main(),
             is_dependency: false,
             path,
             source_id,
@@ -543,9 +543,9 @@ impl<'ast> Module<'ast> {
         type_map: TypeMap,
         global_map: GlobalMap,
     ) -> Self {
-        let (path, is_root) = Self::module_path_from_source(source_id);
+        let path = source_id.with(|source| source.module_path.clone());
         Self {
-            is_root,
+            is_main: path.is_main(),
             is_dependency: true,
             path,
             source_id,
@@ -556,16 +556,9 @@ impl<'ast> Module<'ast> {
         }
     }
 
-    /// True if this module is the root of the current project.
-    pub const fn is_main_root(&self) -> bool {
-        self.is_root && !self.is_dependency
-    }
-
-    fn module_path_from_source(source_id: SourceId) -> (String, bool) {
-        // TODO: add source_id.module_path()
-        let path = source_id.with(|source| crate::strip_extension(&source.path).to_string());
-        let is_root = is_root_module_path(&path);
-        (path, is_root)
+    /// True if this module is the main module of the current project.
+    pub const fn is_current_main(&self) -> bool {
+        self.is_main && !self.is_dependency
     }
 }
 
@@ -615,8 +608,6 @@ impl<'ast> Constructor<'ast> {
                 .map(|(source, ast)| Module::new(source, ast))
                 .collect::<Vec<_>>()
         });
-        // Sort by 'is_dependency' so imports always try dependencies first.
-        modules.sort_by_key(|module| module.is_dependency);
         debug_assert!(
             modules
                 .iter()
@@ -627,7 +618,7 @@ impl<'ast> Constructor<'ast> {
             "Every module must have a unique path."
         );
         debug_assert!(
-            modules.iter().filter(|module| module.is_root).count() == 1,
+            modules.iter().filter(|module| module.is_main).count() == 1,
             "Exactly one root module must exist. Modules: {:#?}",
             modules
                 .iter()
@@ -722,7 +713,7 @@ impl<'ast> Constructor<'ast> {
         let Module {
             stmts,
             source_id,
-            is_root,
+            is_main: is_root,
             ..
         } = self.modules[index];
 
@@ -793,7 +784,7 @@ impl<'ast> Constructor<'ast> {
                 _ => {}
             }
         }
-        if self.modules[index].is_main_root() {
+        if self.modules[index].is_current_main() {
             // The %main function is added to self.funcs when the main module
             // has been analyzed, and its ID should be calculated at the same time
             // to keep IDs and self.funcs indices consistent.
@@ -811,17 +802,12 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         let Module { stmts, .. } = self.modules[index];
-        // NOTE: once nested folders are supported, then there will be two paths
-        //       for submodules of the current module: 'parent/' and 'parent/module/'
-        let current_path = crate::module_path_parent(&self.modules[index].path).unwrap_or("");
-
         // Process imports.
         for stmt in stmts {
             let ast::Stmt::Import(ast::Import { path, items }) = stmt else {
                 continue;
             };
-            let module_path_segments = &path.0;
-            match find_module(&self.modules, current_path, module_path_segments) {
+            match find_module(&self.modules, &self.modules[index].path, &path.0) {
                 Ok(module) => {
                     for item_name in items {
                         if let Some(func) = module.func_map.get(&item_name.0) {
@@ -938,7 +924,7 @@ impl<'ast> Constructor<'ast> {
 
         debug_assert!(self.local_spans.is_empty());
         let stmts = self.map_scope(&self.modules[index].stmts);
-        if self.modules[index].is_main_root() {
+        if self.modules[index].is_current_main() {
             debug_assert_eq!(self.main_func_id.get(), self.funcs.len());
             self.funcs.push(Func {
                 id: self.main_func_id,
@@ -1603,42 +1589,84 @@ impl<'ast> Constructor<'ast> {
     }
 }
 
-/// Returns the first non-matched symbol in `suffix_segments` on error.
+/// Returns the first non-matched symbol in `path_symbol_ids` on error.
 #[must_use]
 fn find_module<'ast>(
     modules: &'ast [Module<'ast>],
-    current_path: &str,
-    suffix_segments: &[Spanned<SymbolId>],
+    current_module_path: &ModulePath,
+    path_symbol_ids: &[Spanned<SymbolId>],
 ) -> Result<&'ast Module<'ast>, Spanned<SymbolId>> {
-    debug_assert!(!suffix_segments.is_empty(), "Path should not be empty");
+    debug_assert!(!path_symbol_ids.is_empty(), "Path should not be empty");
 
+    // TODO: optimize, as there are currently a lot of clone()s and count()s
     SymbolId::with_iter(
-        suffix_segments.iter().map(|(symbol_id, _)| *symbol_id),
+        path_symbol_ids.iter().map(|(symbol_id, _)| *symbol_id),
         |relative_segments| {
-            let absolute_segments =
-                crate::module_path_segments(current_path).chain(relative_segments.clone());
-            let (module, num_eq) = modules
+            // Search for a sibling module
+            let parent_module_segments = {
+                let mut segments = current_module_path.iter();
+                let _ = segments.next_back();
+                segments
+            };
+            let (maybe_module, num_eq) = modules
                 .iter()
+                .filter(|module| {
+                    module
+                        .path
+                        .starts_with_segments(parent_module_segments.clone())
+                })
                 .map(|module| {
-                    let num_eq = match module.is_dependency {
-                        true => crate::module_path_segments(&module.path)
-                            .zip(relative_segments.clone())
-                            .take_while(|(l, r)| l == r)
-                            .count(),
-                        false => crate::module_path_segments(&module.path)
-                            .zip(absolute_segments.clone())
-                            .take_while(|(l, r)| l == r)
-                            .count(),
-                    };
-                    (module, num_eq)
+                    let module_segments = module
+                        .path
+                        .iter()
+                        .skip(parent_module_segments.clone().count());
+                    let num_eq = module_segments
+                        .clone()
+                        .zip(relative_segments.clone())
+                        .take_while(|(l, r)| l == r)
+                        .count();
+                    let exact_match = num_eq == module_segments.count();
+                    (exact_match.then_some(module), num_eq)
                 })
                 .max_by_key(|(_, num_eq)| *num_eq)
                 .unwrap();
-            let num_suffix_eq = num_eq - crate::module_path_segments(current_path).count();
-            if num_suffix_eq < suffix_segments.len() {
-                return Err(suffix_segments[num_suffix_eq]);
+            if num_eq > 0 && num_eq < path_symbol_ids.len() {
+                return Err(path_symbol_ids[num_eq]);
             }
-            Ok(module)
+            if let Some(module) = maybe_module {
+                return Ok(module);
+            }
+
+            // Search for a dependency's module
+            let maybe_found = modules
+                .iter()
+                .filter(|module| module.is_dependency)
+                .map(|module| {
+                    let num_eq = module
+                        .path
+                        .iter()
+                        .zip(relative_segments.clone())
+                        .take_while(|(l, r)| l == r)
+                        .count();
+                    let module_segment_count = module.path.iter().count();
+
+                    // Referring to a module 'dependency/main' as just 'dependency' is also allowed.
+                    // This is checked by the is_root condition.
+                    let exact_match = num_eq == module_segment_count
+                        || (num_eq + 1 == module_segment_count && module.path.is_main());
+
+                    (exact_match.then_some(module), num_eq)
+                })
+                .max_by_key(|(_, num_eq)| *num_eq);
+            if let Some((maybe_module, num_eq)) = maybe_found {
+                if num_eq < path_symbol_ids.len() {
+                    return Err(path_symbol_ids[num_eq]);
+                }
+                if let Some(module) = maybe_module {
+                    return Ok(module);
+                }
+            }
+            Err(path_symbol_ids[0])
         },
     )
 }

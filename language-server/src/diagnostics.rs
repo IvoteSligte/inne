@@ -4,7 +4,7 @@ use crate::{File, Project, position_at_end};
 use inne::{Context, Error, SourceId};
 use tower_lsp_server::ls_types::*;
 
-pub fn extract_diagnostics(project: &Project) -> Vec<(&File, Vec<Diagnostic>)> {
+pub fn extract_diagnostics(project: &mut Project) -> Vec<(&File, Vec<Diagnostic>)> {
     let start_instant = Instant::now();
     let (ctx, project_errors) = project.analyze();
     let end_instant = Instant::now();
@@ -73,7 +73,7 @@ fn group_errors_by_file<'file, 'src>(
     files
         .iter()
         .map(|file| {
-            let source_id = ctx.sources.find(&file.source.path).unwrap();
+            let source_id = ctx.sources.find(&file.source.module_path).unwrap();
             let errors = source_map.remove(&source_id).unwrap_or_default();
             (file, errors)
         })

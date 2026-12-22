@@ -1,4 +1,4 @@
-use crate::{Context, Span, Spanned, SpannedToken, Token, ast::*};
+use crate::{Context, SourceId, Span, Spanned, SpannedToken, Token, ast::*};
 
 // TODO: error recovery and consequently prevent duplicate error messages
 // TODO: list/map/struct/enum pattern matching in variable declarations
@@ -9,11 +9,12 @@ use crate::{Context, Span, Spanned, SpannedToken, Token, ast::*};
 pub type ParseError = (String, Span);
 
 pub fn parse(
-    context: &Context,
-    source: impl IntoIterator<Item = SpannedToken>,
+    ctx: &Context,
+    source_id: SourceId,
+    tokens: impl IntoIterator<Item = SpannedToken>,
 ) -> (Ast, Vec<ParseError>) {
-    context.with(|| {
-        let mut source = source
+    ctx.with(|| {
+        let mut source = tokens
             .into_iter()
             .filter(|(token, _)| !matches!(token, Token::Comment(_)))
             .collect::<Vec<_>>();
@@ -23,6 +24,7 @@ pub fn parse(
             src: &source,
             errors: &mut errors,
             end: 0,
+            source_id,
         };
         // This check allows us to assume that source[0] is valid.
         let stmts = parser.repeated(Parser::stmt);
@@ -47,6 +49,7 @@ struct Parser<'parent> {
     src: &'parent [SpannedToken],
     errors: &'parent mut Vec<ParseError>,
     end: usize,
+    source_id: SourceId,
 }
 
 impl<'parent> Parser<'parent> {
@@ -55,6 +58,7 @@ impl<'parent> Parser<'parent> {
             end: self.end,
             src: self.src,
             errors: self.errors,
+            source_id: self.source_id,
         };
         func(&mut _self).inspect(|_| {
             self.end = _self.end;
@@ -106,16 +110,26 @@ impl<'parent> Parser<'parent> {
     }
 
     fn end_span(&self) -> Span {
-        match self.src.get(self.end) {
-            Some((_, span)) => span.clone(),
-            None => {
-                let (_, last_span) = self.src.last().unwrap();
-                Span {
-                    start: last_span.end - 1,
-                    ..last_span.clone()
-                }
-            }
-        }
+        let Some(&(_, span)) = self
+            .src
+            .get(self.end)
+            .filter(|(token, _)| *token != Token::Newline)
+        else {
+            // Editors struggle with underlining whitespace,
+            // so place the span on the last non-whitespace token.
+            let Some(&(_, last_span)) = self.src[..self.end]
+                .iter()
+                .rev()
+                .find(|(token, _)| *token != Token::Newline)
+            else {
+                return Span::entire_source(self.source_id);
+            };
+            return Span {
+                start: last_span.end - 1,
+                ..last_span
+            };
+        };
+        span
     }
 
     fn must<T>(

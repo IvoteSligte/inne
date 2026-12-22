@@ -5,13 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Ast, Context, Error, Hir, Mir, Package, Source, SpannedToken, TypedHir};
+use crate::{Ast, Context, Error, Hir, Mir, ModulePath, Package, Source, SpannedToken, TypedHir};
 
 pub mod compile;
 pub mod config;
 
-pub use compile::*;
-pub use config::*;
+pub use compile::{CompilationStage, CompilationState, CompilationStateConfig};
+pub use config::{CONFIG_FILE_NAME, Config, ConfigParseError, TomlError};
 
 // TODO: error when two dependencies use the same name
 
@@ -37,12 +37,12 @@ impl Project {
         let mut overrides = Vec::from_iter(sources);
         let folder = directory_containing(relative_to.as_ref())?;
         let config = read_config_in_folder(folder)?;
-        let mut sources = read_sources_in_folder(folder)?;
+        let mut sources = read_sources_in_folder(&config.name, folder)?;
         for source in &mut sources {
             // TODO: Do not read sources from disk that are going to be overridden anyway.
             if let Some(override_index) = overrides
                 .iter()
-                .position(|r#override| r#override.path == source.path)
+                .position(|r#override| r#override.module_path == source.module_path)
             {
                 let r#override = overrides.swap_remove(override_index);
                 source.text = r#override.text;
@@ -70,8 +70,11 @@ impl Project {
         ctx: &mut Context,
     ) -> Result<(Option<Package>, Vec<Error>), PrecompileError> {
         let name = self.config.name.clone();
-        let state =
-            CompilationState::compile(ctx, self, CompilationStateConfig::typed_hir_and_mir())?;
+        let config = CompilationStateConfig {
+            keep_sources: true,
+            ..CompilationStateConfig::typed_hir_and_mir()
+        };
+        let state = CompilationState::compile(ctx, self, config)?;
         let Some((typed_hir, mir)) = state.typed_hir.zip(state.mir) else {
             return Ok((None, state.errors));
         };
@@ -159,23 +162,27 @@ pub enum PrecompileError {
 
 #[must_use]
 pub fn for_each_source_in_folder(
+    project_name: &str,
     folder: impl AsRef<Path>,
     mut f: impl FnMut(Source) -> io::Result<()>,
 ) -> io::Result<()> {
     // TODO: nested folders
     for result in std::fs::read_dir(&folder)? {
-        let path = result?.path();
-        if crate::is_module_file(&path) {
-            let relative_path = path_to_str(path.strip_prefix(&folder).unwrap())?;
-            if !crate::is_module_path(crate::strip_extension(relative_path)) {
+        let full_path = result?.path();
+        if crate::is_module_file(&full_path) {
+            let relative_path =
+                crate::strip_extension(path_to_str(full_path.strip_prefix(&folder).unwrap())?);
+            if !crate::is_module_path(relative_path) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidFilename,
                     format!("invalid .inne module path: '{relative_path}'"),
                 ));
             }
-            let text = std::fs::read_to_string(&path)?;
+            let text = std::fs::read_to_string(&full_path)?;
+            let module_path = ModulePath::new(&project_name, relative_path);
             f(Source {
-                path: relative_path.to_string(),
+                full_path,
+                module_path,
                 text,
             })?;
         }
@@ -183,9 +190,12 @@ pub fn for_each_source_in_folder(
     Ok(())
 }
 
-pub fn read_sources_in_folder(folder: impl AsRef<Path>) -> io::Result<Vec<Source>> {
+pub fn read_sources_in_folder(
+    project_name: &str,
+    folder: impl AsRef<Path>,
+) -> io::Result<Vec<Source>> {
     let mut sources = Vec::new();
-    for_each_source_in_folder(folder, |source| {
+    for_each_source_in_folder(project_name, folder, |source| {
         sources.push(source);
         Ok(())
     })?;
@@ -249,8 +259,9 @@ pub fn compile_dependencies(
     let mut packages = Vec::new();
     let mut all_errors = Vec::new();
     for dependency in &config.dependencies {
+        let target_dir = tempfile::TempDir::with_prefix("inne-")?;
         let (maybe_package, errors) =
-            compile_git_dependency(ctx, &dependency.git_url, &dependency.name)?;
+            compile_git_dependency(ctx, target_dir, &dependency.git_url, &dependency.name)?;
         if let Some(package) = maybe_package {
             packages.push(package);
         }
@@ -261,31 +272,35 @@ pub fn compile_dependencies(
 
 pub fn compile_git_dependency(
     ctx: &mut Context,
+    target_dir: impl AsRef<Path>,
     git_url: &str,
     project_name: &str,
 ) -> Result<(Option<Package>, Vec<Error>), PrecompileError> {
-    match read_git_project(git_url, project_name)? {
-        Some(project) => project.compile(ctx),
-        None => Err(PrecompileError::ProjectNotInGit {
+    let Some(project) = read_git_project(target_dir, git_url, project_name)? else {
+        return Err(PrecompileError::ProjectNotInGit {
             project_name: project_name.to_string(),
             git_url: git_url.to_string(),
-        }),
-    }
+        });
+    };
+    project.compile(ctx)
 }
 
-pub fn read_git_project(git_url: &str, name: &str) -> io::Result<Option<Project>> {
-    let dir = tempfile::TempDir::with_prefix("inne-")?;
-    let _repository = git2::Repository::clone(git_url, &dir).map_err(|err| {
+pub fn read_git_project(
+    target_dir: impl AsRef<Path>,
+    git_url: &str,
+    name: &str,
+) -> io::Result<Option<Project>> {
+    let _repository = git2::Repository::clone(git_url, &target_dir).map_err(|err| {
         io::Error::new(
             io::ErrorKind::Other,
             format!("Failed to clone Git from URL '{git_url}': {err}"),
         )
     })?;
     let mut project = None;
-    for_each_project_in_folder(dir, |folder| -> io::Result<()> {
+    for_each_project_in_folder(target_dir, |folder| -> io::Result<()> {
         let config = read_config_in_folder(&folder)?;
         if config.name == name {
-            let sources = read_sources_in_folder(&folder)?;
+            let sources = read_sources_in_folder(&config.name, &folder)?;
             project = Some(Project {
                 path: folder,
                 sources,

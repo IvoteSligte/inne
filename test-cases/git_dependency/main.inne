@@ -1,3 +1,3 @@
-import dependency/hello_world
+import dependency: hello_world
 
 hello_world()

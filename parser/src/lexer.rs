@@ -5,6 +5,8 @@ pub type SpannedToken = Spanned<Token>;
 
 use Token::*;
 
+// TODO: disallow '12345identifier' as [INT, IDENT]
+
 /// Note that this will still produce a list of tokens even when errors have been encountered.
 pub fn lex(context: &mut Context, source: SourceId) -> (Vec<SpannedToken>, Vec<LexError>) {
     let text = &context.sources.get(source).unwrap().text;

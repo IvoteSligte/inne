@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use diagnostics::extract_diagnostics;
-use inne::{Source, SourceId, Span, Token};
+use inne::{ModulePath, Source, SourceId, Span, Token};
 use semantic_tokens::extract_semantic_tokens;
 use tokio::sync::RwLock;
 use tower_lsp_server::jsonrpc::{self, Result};
@@ -20,6 +20,8 @@ const MAX_SEMANTIC_TOKENS_LISTS: usize = 3;
 
 // TODO: format-on-save
 // TODO: watch project files that the client has not opened; with workspace/didChangeWatchedFiles
+// TODO: reopen project if the user changes the project name in Project.toml while the language server is running
+//       since it invalidates existing Sources' ModulePaths
 
 // NOTE: The LSP protocol uses UTF-16 by default, so care should be taken when counting characters.
 
@@ -154,14 +156,14 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri;
         let text = params.text_document.text;
         let version = params.text_document.version;
-        let Some(path) = uri_to_path(&uri) else {
+        let Some(full_path) = uri_to_path(&uri) else {
             eprintln!("The provided URI is not a file: '{}'", uri.as_str());
             return;
         };
-        let Some(root_path) = find_root(&path) else {
+        let Some(root_path) = find_root(&full_path) else {
             eprintln!(
                 "Could not find project root for newly opened file: '{}'",
-                path.display()
+                full_path.display()
             );
             return;
         };
@@ -171,7 +173,7 @@ impl LanguageServer for Backend {
                 file.source.text = text;
                 file.version = Some(version);
                 eprintln!("Updated file: '{}'", uri.as_str());
-                self.publish_diagnostics(&project).await;
+                self.publish_diagnostics(project).await;
                 return;
             }
         }
@@ -185,19 +187,24 @@ impl LanguageServer for Backend {
                 None => {
                     eprintln!(
                         "Could not find file at '{}' in the newly loaded project. Creating new virtual file.",
-                        path.display(),
+                        full_path.display(),
                     );
-                    let path = path
-                        .strip_prefix(root_path.parent().unwrap())
-                        .unwrap()
-                        .to_str()
-                        .expect("Invalid unicode path")
-                        .to_string();
-                    let source = Source { path, text };
+                    let path = inne::strip_extension(
+                        &full_path
+                            .strip_prefix(root_path.parent().unwrap())
+                            .unwrap()
+                            .to_str()
+                            .expect("Invalid unicode path"),
+                    );
+                    let source = Source {
+                        module_path: ModulePath::new(&project.name, path),
+                        full_path,
+                        text,
+                    };
                     project.files.push(File::new(&uri, source, Some(version)));
                 }
             }
-            self.publish_diagnostics(&project).await;
+            self.publish_diagnostics(&mut project).await;
             projects.push(project);
         }
     }
@@ -243,7 +250,7 @@ impl LanguageServer for Backend {
         eprintln!(
             "Updated file ({:?}): '{}'",
             end_instant - start_instant,
-            file.source.path
+            file.source.module_path
         );
         self.publish_diagnostics(project).await;
     }
@@ -307,14 +314,6 @@ impl LanguageServer for Backend {
             eprintln!("Semantic tokens: File '{}' is not open.", uri.as_str());
             return Ok(None); // TODO: file-not-open error
         };
-        let Some((_, old_semantic_tokens)) = file.semantic_tokens.get(&params.previous_result_id)
-        else {
-            eprintln!(
-                "Semantic tokens: previous tokens not stored for result_id '{}'",
-                params.previous_result_id
-            );
-            return Err(jsonrpc::Error::internal_error());
-        };
         let Some(tokens) = extract_semantic_tokens(file) else {
             return Ok(None);
         };
@@ -322,6 +321,22 @@ impl LanguageServer for Backend {
             .version
             .expect("Requested semantic tokens for an unopened file")
             .to_string();
+        let Some((_, old_semantic_tokens)) = file.semantic_tokens.get(&params.previous_result_id)
+        else {
+            eprintln!(
+                "Semantic tokens: previous tokens not stored for result_id '{}'",
+                params.previous_result_id
+            );
+            drop(projects_guard); // Prevent permanent stall caused by trying to write while guard is held
+            self.store_semantic_tokens(uri, result_id.clone(), tokens.clone())
+                .await;
+            return Ok(Some(SemanticTokensFullDeltaResult::Tokens(
+                SemanticTokens {
+                    result_id: Some(result_id),
+                    data: tokens,
+                },
+            )));
+        };
         let edits = semantic_tokens::compute_delta(old_semantic_tokens, &tokens);
 
         drop(projects_guard); // Prevent permanent stall caused by trying to write while guard is held
@@ -363,7 +378,7 @@ impl LanguageServer for Backend {
             None => {
                 eprintln!(
                     "Failed to format file '{}' due to parse errors.",
-                    file.source.path
+                    file.source.module_path
                 );
                 Ok(None)
             }
@@ -379,16 +394,20 @@ impl LanguageServer for Backend {
         let params = params.text_document_position_params;
         let uri = params.text_document.uri;
         let position = params.position;
-        let projects = self.projects.read().await;
-        let (project, file) = projects
-            .iter()
-            .find_map(|project| project.get_file(&uri).map(|file| (project, file)))
+        let mut projects = self.projects.write().await;
+        let (project, file_source) = projects
+            .iter_mut()
+            .find_map(|project| {
+                // TODO: avoid expensive file.source clone or make file.source.text cheaper to clone
+                let source = project.get_file(&uri).map(|file| file.source.clone());
+                source.map(|source| (project, source))
+            })
             .unwrap();
-        let Some(offset) = offset_at_position(&file.source.text, position) else {
+        let Some(offset) = offset_at_position(&file_source.text, position) else {
             eprintln!("Document highlight: Invalid position {:?}", position);
             return Ok(None);
         };
-        let (_ctx, Some(state)) = project.compile_to_state(inne::CompilationStateConfig {
+        let (_ctx, Some(state)) = project.compile(inne::CompilationStateConfig {
             keep_tokens: true,
             keep_hir: true,
             final_stage: inne::CompilationStage::Hir,
@@ -396,17 +415,16 @@ impl LanguageServer for Backend {
         }) else {
             eprintln!(
                 "Document highlight: Failed to compile project of file '{}'",
-                file.source.path
+                file_source.module_path
             );
             return Ok(None);
         };
-        let Some(tokens) = state
-            .tokens
-            .and_then(|mut tokens_for_all_files| tokens_for_all_files.remove(&file.source.path))
-        else {
+        let Some(tokens) = state.tokens.and_then(|mut tokens_for_all_files| {
+            tokens_for_all_files.remove(&file_source.module_path)
+        }) else {
             eprintln!(
                 "Document highlight: Failed to tokenize file '{}'",
-                file.source.path
+                file_source.module_path
             );
             return Ok(None);
         };
@@ -415,7 +433,7 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
         let mut highlights = vec![DocumentHighlight {
-            range: span_to_ls_range(&file.source.text, span),
+            range: span_to_ls_range(&file_source.text, span),
             kind: None,
         }];
         match token {
@@ -429,7 +447,7 @@ impl LanguageServer for Backend {
         let Some(hir) = state.hir else {
             eprintln!(
                 "Document highlight: Failed to compile file '{}' to HIR",
-                file.source.path
+                file_source.module_path
             );
             return Ok(Some(highlights));
         };
@@ -443,7 +461,7 @@ impl LanguageServer for Backend {
                     // NOTE: computing span from scratch every time is inefficient for large files,
                     //       but that is not relevant for the current state of the project
                     highlights.push(DocumentHighlight {
-                        range: span_to_ls_range(&file.source.text, *other_span),
+                        range: span_to_ls_range(&file_source.text, *other_span),
                         kind: None,
                     });
                 }
@@ -459,33 +477,36 @@ impl LanguageServer for Backend {
         let params = params.text_document_position;
         let uri = params.text_document.uri;
         let position = params.position;
-        let projects = self.projects.read().await;
-        let (project, file) = projects
-            .iter()
-            .find_map(|project| project.get_file(&uri).map(|file| (project, file)))
+        let mut projects = self.projects.write().await;
+        let (project, file_source) = projects
+            .iter_mut()
+            .find_map(|project| {
+                // TODO: avoid expensive file.source clone or make file.source.text cheaper to clone
+                let source = project.get_file(&uri).map(|file| file.source.clone());
+                source.map(|source| (project, source))
+            })
             .unwrap();
-        let Some(offset) = offset_at_position(&file.source.text, position) else {
+        let Some(offset) = offset_at_position(&file_source.text, position) else {
             eprintln!("References: Invalid position {:?}", position);
             // TODO: error
             return Ok(None);
         };
-        let (ctx, Some(state)) = project.compile_to_state(inne::CompilationStateConfig::only_hir())
-        else {
+        let (ctx, Some(state)) = project.compile(inne::CompilationStateConfig::only_hir()) else {
             eprintln!(
                 "Document highlight: Failed to compile project of file '{}'",
-                file.source.path
+                file_source.module_path
             );
             return Ok(None);
         };
         let Some(hir) = state.hir else {
             eprintln!(
                 "References: Failed to compile file '{}' to HIR",
-                file.source.path
+                file_source.module_path
             );
             // TODO: error
             return Ok(None);
         };
-        let target_source_id = ctx.sources.find(&file.source.path).unwrap();
+        let target_source_id = ctx.sources.find(&file_source.module_path).unwrap();
         let idents = search::extract_idents(&hir);
         let Some(&(_, ident_under_cursor, _)) = idents.iter().find(|(ident_span, _, _)| {
             ident_span.source_id == target_source_id && ident_span.contains(offset)
@@ -496,7 +517,7 @@ impl LanguageServer for Backend {
         let source_id_to_file = project
             .files
             .iter()
-            .map(|file| (ctx.sources.find(&file.source.path).unwrap(), file))
+            .map(|file| (ctx.sources.find(&file_source.module_path).unwrap(), file))
             .collect::<HashMap<SourceId, _>>();
         let mut references = Vec::new();
         for (span, ident, is_def) in idents {
@@ -504,7 +525,7 @@ impl LanguageServer for Backend {
                 let file = source_id_to_file[&span.source_id];
                 references.push(Location {
                     uri: file.uri.clone(),
-                    range: span_to_ls_range(&file.source.text, span),
+                    range: span_to_ls_range(&file_source.text, span),
                 });
             }
         }
@@ -517,7 +538,7 @@ impl LanguageServer for Backend {
 }
 
 impl Backend {
-    async fn publish_diagnostics(&self, project: &Project) {
+    async fn publish_diagnostics(&self, project: &mut Project) {
         eprintln!("Extracting diagnostics");
         for (file, diagnostics) in extract_diagnostics(project) {
             self.client

@@ -3,11 +3,14 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use inne::{Context, Error, Source};
+use inne::{Context, Error, ModulePath, Source};
 use tower_lsp_server::ls_types::*;
 
 pub struct Project {
     pub path: PathBuf,
+
+    /// Name of the project. This is given a placeholder value and updated after compilation.
+    pub name: String,
     pub files: Vec<File>,
 }
 
@@ -16,6 +19,8 @@ impl Project {
     pub fn new(path: PathBuf) -> Option<Self> {
         Some(Self {
             path,
+            // The placeholder is replaced by Self::compile.
+            name: "placeholder".to_string(),
             files: Vec::new(),
         })
     }
@@ -30,8 +35,8 @@ impl Project {
         self.files.iter_mut().find(|file| &file.uri == uri)
     }
 
-    pub fn analyze(&self) -> (Context, Vec<Error>) {
-        let (ctx, maybe_state) = self.compile_to_state(inne::CompilationStateConfig::check());
+    pub fn analyze(&mut self) -> (Context, Vec<Error>) {
+        let (ctx, maybe_state) = self.compile(inne::CompilationStateConfig::check());
         let errors = match maybe_state {
             Some(state) => {
                 eprintln!("Analyzing project yielded {} errors", state.errors.len());
@@ -45,14 +50,11 @@ impl Project {
         (ctx, errors)
     }
 
-    pub fn compile_to_state(
-        &self,
+    pub fn compile(
+        &mut self,
         config: inne::CompilationStateConfig,
     ) -> (Context, Option<inne::CompilationState>) {
-        let sources = self.files.iter().map(|file| inne::Source {
-            path: file.path.clone(),
-            text: file.text.clone(),
-        });
+        let sources = self.files.iter().map(|file| file.source.clone());
         let mut ctx = Context::new();
         macro_rules! r#try {
             ($expr:expr) => {
@@ -66,6 +68,18 @@ impl Project {
             };
         }
         let project = r#try!(inne::Project::new_with_sources(&self.path, sources));
+
+        // Update stored project name.
+        if project.config.name != self.name {
+            for file in &mut self.files {
+                let module_path = &mut file.source.module_path;
+                if module_path.project_name() == self.name {
+                    *module_path =
+                        ModulePath::new(&project.config.name, module_path.relative_path());
+                }
+            }
+            self.name = project.config.name.clone();
+        }
         let state = r#try!(project.compile_to_state(&mut ctx, config));
         (ctx, Some(state))
     }

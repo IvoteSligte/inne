@@ -1,5 +1,8 @@
 use inne::{Span, Spanned, hir::*, parser::SpannedToken};
 
+// TODO: also identify IDs in imports, which do not occur in HIR,
+//       but can be matched using the spans in hir.globals and such.
+
 pub fn tokens_find(tokens: &[SpannedToken], offset: usize) -> Option<SpannedToken> {
     for token @ (_, span) in tokens {
         if span.contains(offset) {

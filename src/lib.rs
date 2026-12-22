@@ -18,7 +18,7 @@ pub use interpreter::Interpreter;
 pub use mir::{Mir, construct_mir};
 pub use package::Package;
 pub use parser::{
-    self, Ast, Context, LexError, ParseError, Source, SourceId, Sources, Span, Spanned,
+    self, Ast, Context, LexError, ModulePath, ParseError, Source, SourceId, Sources, Span, Spanned,
     SpannedToken, StringSegment, SymbolId, Symbols, Token, ast,
 };
 pub use path::*;
@@ -40,9 +40,10 @@ pub fn lex(ctx: &mut Context, source: SourceId) -> (Option<Vec<(Token, Span)>>, 
 
 pub fn parse(
     ctx: &Context,
+    source_id: SourceId,
     tokens: impl IntoIterator<Item = SpannedToken>,
 ) -> (Option<Ast>, Vec<Error>) {
-    let (ast, errors) = parser::parse(ctx, tokens);
+    let (ast, errors) = parser::parse(ctx, source_id, tokens);
     let errors = errors
         .into_iter()
         .map(Error::from_parse_error)

@@ -4,6 +4,7 @@ use ariadne::{Color, FnCache, Label, Report, ReportKind, Source};
 
 pub use parser::{Context, Span};
 
+#[derive(Debug)]
 pub struct Error {
     pub message: String,
     pub span: Span,
@@ -55,8 +56,8 @@ impl Error {
     /// Requires an activate [Context]
     pub fn eprint(&self) {
         self.span.source_id.with(|span_source| {
+            let path = &span_source.full_path.display().to_string();
             let text = &span_source.text;
-            let path = &span_source.path;
 
             // ariadne::sources has lifetime issues that are resolved by inlining the function.
             let sources = {
