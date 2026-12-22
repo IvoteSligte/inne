@@ -66,9 +66,13 @@ impl std::fmt::Debug for Span {
 
 impl std::fmt::Display for Span {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.start.fmt(f)?;
-        f.write_str("..")?;
-        self.end.fmt(f)
+        write!(
+            f,
+            "(source {}) {}..{}",
+            self.source_id.get(),
+            self.start,
+            self.end
+        )
     }
 }
 

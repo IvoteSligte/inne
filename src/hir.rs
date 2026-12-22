@@ -720,17 +720,7 @@ impl<'ast> Constructor<'ast> {
         for stmt in stmts {
             match stmt {
                 ast::Stmt::Func(ast::Func { name, .. }) => {
-                    if let Some(&(_, prev_func_span)) = self.func_map.get(&name.0) {
-                        self.errors.add_with_context(
-                            format!(
-                                "Function '{}' was already defined. Functions must have unique names.",
-                                name.0
-                            ),
-                            name.1,
-                            "Previously defined here:",
-                            prev_func_span,
-                        );
-                    } else {
+                    if check_func_not_exists(&mut self.func_map, &mut self.errors, *name) {
                         let id = FuncId(self.next_func_index);
                         self.next_func_index += 1;
                         self.func_map.insert(name.0, (id, name.1));
@@ -739,34 +729,14 @@ impl<'ast> Constructor<'ast> {
                 ast::Stmt::TypeDef(ast::TypeDef { name, generics, .. }) => {
                     // TODO: error if user defines type with same name as builtin
                     //       (unlikely because user-defined types should be PascalCase by convention)
-                    if let Some(&(_, prev_type_span, _)) = self.type_map.get(&name.0) {
-                        self.errors.add_with_context(
-                            format!(
-                                "Type '{}' was already defined. Types must have unique names.",
-                                name.0
-                            ),
-                            name.1,
-                            "Previously defined here:",
-                            prev_type_span,
-                        );
-                    } else {
+                    if check_type_not_exists(&mut self.type_map, &mut self.errors, *name) {
                         let id = TypeId(self.next_type_index);
                         self.next_type_index += 1;
                         self.type_map.insert(name.0, (id, name.1, generics.len()));
                     }
                 }
                 ast::Stmt::Global(ast::Global { name, .. }) => {
-                    if let Some(&(_, prev_global_span)) = self.global_map.get(&name.0) {
-                        self.errors.add_with_context(
-                            format!(
-                                "Global '{}' was already defined. Globals must have unique names.",
-                                name.0
-                            ),
-                            name.1,
-                            "Previously defined here:",
-                            prev_global_span,
-                        );
-                    } else {
+                    if check_global_not_exists(&mut self.global_map, &mut self.errors, *name) {
                         let id = GlobalId(self.next_global_index);
                         self.next_global_index += 1;
                         self.global_map.insert(name.0, (id, name.1));
@@ -811,15 +781,33 @@ impl<'ast> Constructor<'ast> {
                 Ok(module) => {
                     for item_name in items {
                         if let Some(func) = module.func_map.get(&item_name.0) {
-                            self.func_map.insert(item_name.0, *func);
+                            if check_func_not_exists(
+                                &mut self.func_map,
+                                &mut self.errors,
+                                *item_name,
+                            ) {
+                                self.func_map.insert(item_name.0, *func);
+                            }
                             continue;
                         }
                         if let Some(r#type) = module.type_map.get(&item_name.0) {
-                            self.type_map.insert(item_name.0, *r#type);
+                            if check_type_not_exists(
+                                &mut self.type_map,
+                                &mut self.errors,
+                                *item_name,
+                            ) {
+                                self.type_map.insert(item_name.0, *r#type);
+                            }
                             continue;
                         }
                         if let Some(global) = module.global_map.get(&item_name.0) {
-                            self.global_map.insert(item_name.0, *global);
+                            if check_global_not_exists(
+                                &mut self.global_map,
+                                &mut self.errors,
+                                *item_name,
+                            ) {
+                                self.global_map.insert(item_name.0, *global);
+                            }
                             continue;
                         }
                         self.errors.add(
@@ -833,10 +821,15 @@ impl<'ast> Constructor<'ast> {
                     }
                 }
                 Err(invalid_module_name) => {
-                    self.errors.add(
-                        format!("Could not find a module named '{}'.", invalid_module_name.0),
-                        invalid_module_name.1,
-                    );
+                    let message = if invalid_module_name == path.0[0] {
+                        format!(
+                            "Could not find a package or module named '{}'.",
+                            invalid_module_name.0
+                        )
+                    } else {
+                        format!("Could not find a module named '{}'.", invalid_module_name.0)
+                    };
+                    self.errors.add(message, invalid_module_name.1);
                     continue;
                 }
             }
@@ -1179,15 +1172,8 @@ impl<'ast> Constructor<'ast> {
     fn map_param(&mut self, param: &'ast ast::Param) -> Param {
         let (var_id, maybe_prev_param_var_id) = self.add_local(param.name);
         if let Some(prev_param_var_id) = maybe_prev_param_var_id {
-            self.errors.add_with_context(
-                format!(
-                    "Parameter '{}' was already defined. Parameters must have unique names.",
-                    param.name.0
-                ),
-                param.name.1,
-                format!("Previously defined here:"),
-                self.local_spans[prev_param_var_id.get()],
-            );
+            let prev_span = self.local_spans[prev_param_var_id.get()];
+            report_duplicate(&mut self.errors, "Parameter", param.name, prev_span);
         }
         let (r#type, type_span) = self.map_type(&param.r#type);
         Param {
@@ -1628,7 +1614,7 @@ fn find_module<'ast>(
                     let exact_match = num_eq == module_segments.count();
                     (exact_match.then_some(module), num_eq)
                 })
-                .max_by_key(|(_, num_eq)| *num_eq)
+                .max_by_key(|(maybe, num_eq)| (maybe.is_some(), *num_eq))
                 .unwrap();
             if num_eq > 0 && num_eq < path_symbol_ids.len() {
                 return Err(path_symbol_ids[num_eq]);
@@ -1657,7 +1643,7 @@ fn find_module<'ast>(
 
                     (exact_match.then_some(module), num_eq)
                 })
-                .max_by_key(|(_, num_eq)| *num_eq);
+                .max_by_key(|(maybe, num_eq)| (maybe.is_some(), *num_eq));
             if let Some((maybe_module, num_eq)) = maybe_found {
                 if num_eq < path_symbol_ids.len() {
                     return Err(path_symbol_ids[num_eq]);
@@ -1669,6 +1655,45 @@ fn find_module<'ast>(
             Err(path_symbol_ids[0])
         },
     )
+}
+
+fn report_duplicate(errors: &mut Errors, item_name: &str, name: Name, prev_span: Span) {
+    errors.add_with_context(
+        format!(
+            "{item_name} '{}' was already defined. {item_name}s must have unique names.",
+            name.0
+        ),
+        name.1,
+        "Previously defined here:",
+        prev_span,
+    );
+}
+
+/// Returns `false` and adds an error if the function exists.
+fn check_func_not_exists(func_map: &mut FuncMap, errors: &mut Errors, name: Name) -> bool {
+    if let Some(&(_, prev_span)) = func_map.get(&name.0) {
+        report_duplicate(errors, "Function", name, prev_span);
+        return false;
+    }
+    true
+}
+
+/// Returns `false` and adds an error if the type exists.
+fn check_type_not_exists(type_map: &mut TypeMap, errors: &mut Errors, name: Name) -> bool {
+    if let Some(&(_, prev_span, _)) = type_map.get(&name.0) {
+        report_duplicate(errors, "Type", name, prev_span);
+        return false;
+    }
+    true
+}
+
+/// Returns `false` and adds an error if the global exists.
+fn check_global_not_exists(global_map: &mut GlobalMap, errors: &mut Errors, name: Name) -> bool {
+    if let Some(&(_, prev_span)) = global_map.get(&name.0) {
+        report_duplicate(errors, "Global", name, prev_span);
+        return false;
+    }
+    true
 }
 
 fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &[GlobalId]) {

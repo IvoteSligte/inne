@@ -76,6 +76,14 @@ pub struct Source {
     pub text: String,
 }
 
+impl Source {
+    /// Converts the full path to a string so it can be printed.
+    /// Uses `PathBuf::display` and has the same platform-specific lossy conversion disadvantage.
+    pub fn full_path_string(&self) -> String {
+        self.full_path.display().to_string()
+    }
+}
+
 macros::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub SourceId

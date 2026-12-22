@@ -57,7 +57,6 @@ fn errors_to_diagnostics(ctx: &Context, mut errors: Vec<Error>) -> Vec<Diagnosti
     })
 }
 
-/// Assumes that each file was analyzed and files were added to `Context.sources` in order.
 fn group_errors_by_file<'file, 'src>(
     ctx: &Context,
     files: &'file [File],
@@ -72,10 +71,21 @@ fn group_errors_by_file<'file, 'src>(
     }
     files
         .iter()
-        .map(|file| {
-            let source_id = ctx.sources.find(&file.source.module_path).unwrap();
+        .filter_map(|file| {
+            let Some(source_id) = ctx.sources.find(&file.source.module_path) else {
+                eprintln!(
+                    "WARN: No known source for module path {}. Sources: [{}]",
+                    file.source.module_path,
+                    ctx.sources
+                        .iter()
+                        .map(|(_, source)| format!("{}", source.module_path))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                return None;
+            };
             let errors = source_map.remove(&source_id).unwrap_or_default();
-            (file, errors)
+            Some((file, errors))
         })
         .collect()
 }

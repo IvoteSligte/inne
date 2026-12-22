@@ -1,0 +1,9 @@
+// Expected output:
+// 100
+// Hello, World!
+// 100 Nothing
+
+import dependency: hello_world
+import dependency_execution: ONE_HUNDRED
+
+print(ONE_HUNDRED, hello_world())

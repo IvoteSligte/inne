@@ -86,9 +86,7 @@ pub fn compile_project(ctx: &mut Context, project: Project) -> Option<Package> {
 }
 
 pub fn eprint_errors(ctx: &Context, errors: &[Error]) {
-    ctx.with(|| {
-        for error in errors {
-            error.eprint();
-        }
-    })
+    for error in errors {
+        error.eprint(ctx);
+    }
 }

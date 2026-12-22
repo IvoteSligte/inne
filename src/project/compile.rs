@@ -42,7 +42,8 @@ impl CompilationState {
         project: Project,
         config: CompilationStateConfig,
     ) -> Result<(), PrecompileError> {
-        let (dependencies, errors) = compile_dependencies(ctx, &project.config)?;
+        let target_dir = tempfile::TempDir::with_prefix("inne-")?;
+        let (dependencies, errors) = compile_dependencies(ctx, target_dir, &project.config)?;
         self.errors = errors;
         if !self.errors.is_empty() {
             return Ok(());

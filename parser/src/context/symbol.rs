@@ -77,6 +77,14 @@ impl Symbols {
     }
 }
 
+impl std::ops::Index<SymbolId> for Symbols {
+    type Output = str;
+
+    fn index(&self, index: SymbolId) -> &Self::Output {
+        &self.list[index.get()]
+    }
+}
+
 macros::usize_newtype! {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub SymbolId

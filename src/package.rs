@@ -1,4 +1,4 @@
-use crate::{Context, Mir, SourceId, Spanned, Symbols, TypedHir, hir, mir, typed_hir};
+use crate::{Context, Mir, SourceId, Sources, Spanned, Symbols, TypedHir, hir, mir, typed_hir};
 
 pub use crate::hir::{FuncId, GlobalId, TypeId};
 
@@ -17,144 +17,173 @@ impl Package {
     // but since the Hir is consumed when creating TypedHir,
     // taking TypedHir here is more convenient in a normal compilation pipeline.
     pub fn new(ctx: &Context, name: String, mir: Mir, typed_hir: &TypedHir) -> Self {
-        let sources = ctx.sources.clone();
+        // MIR has *at least* 1 more function, since Typed-HIR doesn't have %start functions.
+        debug_assert!(mir.funcs.len() > typed_hir.funcs.len());
+
+        let mut sources = Sources::new();
         let mut symbols = Symbols::new();
-        let mut modules = sources
-            .iter()
-            .map(|(source_id, _)| Module {
-                source_id,
-                func_map: hir::FuncMap::new(),
-                type_map: hir::TypeMap::new(),
-                global_map: hir::GlobalMap::new(),
-            })
-            .collect::<Vec<_>>();
+        let mut modules = Vec::<Module>::new();
+        let mut source_map = vec![None; ctx.sources.len()];
 
-        for func in &typed_hir.funcs {
-            debug_assert_ne!(func.source_id, SourceId::DEFAULT);
-            modules[func.source_id.get()]
-                .func_map
-                .insert(func.name.0, (func.id, func.name.1));
-        }
-        for r#type in &typed_hir.types {
-            debug_assert_ne!(r#type.source_id, SourceId::DEFAULT);
-            modules[r#type.source_id.get()].type_map.insert(
-                r#type.name.0,
-                (r#type.id, r#type.name.1, r#type.generics.len()),
-            );
-        }
-        for global in &typed_hir.globals {
-            debug_assert_ne!(global.source_id, SourceId::DEFAULT);
-            modules[global.source_id.get()]
-                .global_map
-                .insert(global.name.0, (global.id, global.name.1));
-        }
-        ctx.with(|| {
-            // MIR has *at least* 1 more function, since Typed-HIR doesn't have %start functions.
-            debug_assert!(mir.funcs.len() > typed_hir.funcs.len());
-
-            let mut map_name = |name: &typed_hir::Name| {
-                let (symbol_id, span) = *name;
-                let symbol_id = symbol_id.with(|str| symbols.get_or_add(str));
-                (symbol_id, span)
-            };
-            let func_signatures = typed_hir
-                .funcs
-                .iter()
-                .map(
-                    |typed_hir::Func {
-                         source_id,
-                         name,
-                         generics,
-                         params,
-                         return_type,
-                         num_locals,
-                         ..
-                     }| {
-                        FuncSignature {
-                            // source_id stays the same, since the sources were cloned.
-                            source_id: *source_id,
-                            // Names need to change, since only some symbols are retained.
-                            name: map_name(name),
-                            generics: generics.iter().map(&mut map_name).collect(),
-                            params: params
-                                .iter()
-                                .map(|param| hir::Param {
-                                    // var_id is not used by append_to_hir, so its value doesn't really matter.
-                                    var_id: param.var_id,
-                                    name: map_name(&param.name),
-                                    r#type: param.r#type.clone(),
-                                })
-                                .collect(),
-                            // Types also stay the same.
-                            return_type: return_type.clone(),
-                            num_locals: *num_locals,
-                        }
-                    },
-                )
-                .collect();
-            let types = typed_hir
-                .types
-                .iter()
-                .map(|r#type| {
-                    let typed_hir::TypeDef {
-                        id,
-                        source_id,
-                        name,
-                        generics,
-                        variants,
-                        fields,
-                    } = r#type;
-                    hir::TypeDef {
-                        id: *id,
-                        source_id: *source_id,
-                        name: map_name(name),
-                        generics: generics.iter().map(&mut map_name).collect(),
-                        fields: fields
-                            .iter()
-                            .map(|typed_hir::Field { name, r#type }| typed_hir::Field {
-                                name: map_name(name),
-                                r#type: r#type.clone(),
-                            })
-                            .collect(),
-                        variants: variants
-                            .iter()
-                            .map(|typed_hir::Variant { name, payload }| typed_hir::Variant {
-                                name: map_name(name),
-                                payload: payload.clone(),
-                            })
-                            .collect(),
-                    }
+        // Using macros to get around borrowing rules here.
+        macro_rules! map_source_id {
+            ($source_id:expr) => {{
+                let source_id = $source_id; // Prevent duplicating side-effects
+                source_map[source_id.get()].unwrap_or_else(|| {
+                    let new_source_id = sources.add(ctx.sources[source_id].clone());
+                    modules.push(Module {
+                        source_id: new_source_id,
+                        func_map: hir::FuncMap::new(),
+                        type_map: hir::TypeMap::new(),
+                        global_map: hir::GlobalMap::new(),
+                    });
+                    source_map[source_id.get()] = Some(new_source_id);
+                    new_source_id
                 })
-                .collect();
-            let globals = typed_hir
-                .globals
-                .iter()
-                .map(
-                    |typed_hir::Global {
-                         id,
-                         source_id,
-                         name,
-                         value: _,
-                         r#type,
-                     }| hir::Global {
-                        id: *id,
-                        source_id: *source_id,
-                        name: map_name(name),
-                        value: hir::GlobalValue::Compiled,
-                        r#type: r#type.clone(),
-                    },
-                )
-                .collect();
-            Self {
-                ctx: Context { sources, symbols },
-                name,
-                mir,
-                func_signatures,
-                types,
-                globals,
-                modules,
-            }
-        })
+            }};
+        }
+        macro_rules! map_span {
+            ($span:expr) => {{
+                let mut span = $span;
+                span.source_id = map_source_id!(span.source_id);
+                span
+            }};
+        }
+        macro_rules! map_name {
+            ($name:expr) => {{
+                let (symbol_id, span) = $name;
+                let symbol_id = symbols.get_or_add(&ctx.symbols[symbol_id]);
+                (symbol_id, map_span!(span))
+            }};
+        }
+        macro_rules! map_spanned_type {
+            ($type:expr) => {{
+                let (r#type, span) = $type;
+                (r#type.clone(), map_span!(*span))
+            }};
+        }
+        macro_rules! map_list {
+            ($list:expr, $module_map:ident, $to_value:expr) => {
+                for element in $list {
+                    debug_assert_ne!(element.source_id, SourceId::DEFAULT);
+                    let name = map_name!(element.name);
+                    let source_id = map_source_id!(element.source_id);
+                    modules[source_id.get()]
+                        .$module_map
+                        .insert(name.0, $to_value(element, name));
+                }
+            };
+        }
+        map_list!(
+            &typed_hir.funcs,
+            func_map,
+            |func: &hir::Func, name: hir::Name| (func.id, name.1)
+        );
+        map_list!(
+            &typed_hir.types,
+            type_map,
+            |r#type: &hir::TypeDef, name: hir::Name| (r#type.id, name.1, r#type.generics.len())
+        );
+        map_list!(
+            &typed_hir.globals,
+            global_map,
+            |global: &hir::Global, name: hir::Name| (global.id, name.1)
+        );
+        let func_signatures = typed_hir
+            .funcs
+            .iter()
+            .map(
+                |typed_hir::Func {
+                     source_id,
+                     name,
+                     generics,
+                     params,
+                     return_type,
+                     num_locals,
+                     ..
+                 }| {
+                    FuncSignature {
+                        source_id: map_source_id!(*source_id),
+                        // Names need to change, since only some symbols are retained.
+                        name: map_name!(*name),
+                        generics: generics.iter().map(|name| map_name!(*name)).collect(),
+                        params: params
+                            .iter()
+                            .map(|param| hir::Param {
+                                // var_id is not used by append_to_hir, so its value doesn't really matter.
+                                var_id: param.var_id,
+                                name: map_name!(param.name),
+                                r#type: map_spanned_type!(&param.r#type),
+                            })
+                            .collect(),
+                        return_type: return_type.as_ref().map(|r#type| map_spanned_type!(r#type)),
+                        num_locals: *num_locals,
+                    }
+                },
+            )
+            .collect();
+        let types = typed_hir
+            .types
+            .iter()
+            .map(|r#type| {
+                let typed_hir::TypeDef {
+                    id,
+                    source_id,
+                    name,
+                    generics,
+                    variants,
+                    fields,
+                } = r#type;
+                hir::TypeDef {
+                    id: *id,
+                    source_id: map_source_id!(*source_id),
+                    name: map_name!(*name),
+                    generics: generics.iter().map(|name| map_name!(*name)).collect(),
+                    fields: fields
+                        .iter()
+                        .map(|typed_hir::Field { name, r#type }| typed_hir::Field {
+                            name: map_name!(*name),
+                            r#type: map_spanned_type!(r#type),
+                        })
+                        .collect(),
+                    variants: variants
+                        .iter()
+                        .map(|typed_hir::Variant { name, payload }| typed_hir::Variant {
+                            name: map_name!(*name),
+                            payload: payload.as_ref().map(|r#type| map_spanned_type!(r#type)),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let globals = typed_hir
+            .globals
+            .iter()
+            .map(
+                |typed_hir::Global {
+                     id,
+                     source_id,
+                     name,
+                     value: _,
+                     r#type,
+                 }| hir::Global {
+                    id: *id,
+                    source_id: map_source_id!(*source_id),
+                    name: map_name!(*name),
+                    value: hir::GlobalValue::Compiled,
+                    r#type: r#type.clone(), // Not spanned, so can be cloned normally.
+                },
+            )
+            .collect();
+        Self {
+            ctx: Context { sources, symbols },
+            name,
+            mir,
+            func_signatures,
+            types,
+            globals,
+            modules,
+        }
     }
 
     pub fn append_to_hir(
@@ -198,30 +227,31 @@ impl Package {
                 global_map,
             } in &self.modules
             {
+                macro_rules! map_list {
+                    ($module_map:ident, $map_value:expr) => {
+                        $module_map
+                            .iter()
+                            .map(|(&symbol_id, &value)| {
+                                // Since functions are appended, the FuncId needs to increase appropriately.
+                                let value = $map_value(value);
+                                (symbol_map[symbol_id.get()], value)
+                            })
+                            .collect()
+                    }
+                }
+
                 modules.push(hir::Module::new_dependency(
                     map_source(*source_id),
-                    func_map
-                        .iter()
-                        .map(|(&symbol_id, &(func_id, span))| {
-                            // Since functions are appended, the FuncId needs to increase appropriately.
-                            let value = (FuncId(funcs.len() + func_id.get()), span);
-                            (symbol_id, value)
-                        })
-                        .collect(),
-                    type_map
-                        .iter()
-                        .map(|(&symbol_id, &(type_id, span, num_generics))| {
-                            let value = (TypeId(types.len() + type_id.get()), span, num_generics);
-                            (symbol_id, value)
-                        })
-                        .collect(),
-                    global_map
-                        .iter()
-                        .map(|(&symbol_id, &(global_id, span))| {
-                            let value = (GlobalId(globals.len() + global_id.get()), span);
-                            (symbol_id, value)
-                        })
-                        .collect(),
+                    // Since functions are appended, the FuncId needs to increase appropriately.
+                    map_list!(func_map, |(func_id, span): (FuncId, _)| {
+                        (FuncId(funcs.len() + func_id.get()), span)
+                    }),
+                    map_list!(type_map, |(type_id, span, num_generics): (TypeId, _, _)| {
+                        (TypeId(types.len() + type_id.get()), span, num_generics)
+                    }),
+                    map_list!(global_map, |(global_id, span): (GlobalId, _)| {
+                        (GlobalId(globals.len() + global_id.get()), span)
+                    }),
                 ));
             }
         });

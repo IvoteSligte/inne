@@ -54,40 +54,38 @@ impl Error {
     }
 
     /// Requires an activate [Context]
-    pub fn eprint(&self) {
-        self.span.source_id.with(|span_source| {
-            let path = &span_source.full_path.display().to_string();
-            let text = &span_source.text;
+    pub fn eprint(&self, ctx: &Context) {
+        let sources = FnCache::new(
+            (move |id| Err(format!("Failed to fetch source '{}'", id))) as fn(&_) -> _,
+        )
+        .with_sources(
+            std::iter::once(self.span.source_id)
+                .chain(self.contexts.iter().map(|(_, span)| span.source_id))
+                .map(|source_id| {
+                    let source = &ctx.sources[source_id];
+                    (source.full_path_string(), Source::from(&source.text))
+                })
+                .collect(),
+        );
+        let path = ctx.sources[self.span.source_id].full_path_string();
 
-            // ariadne::sources has lifetime issues that are resolved by inlining the function.
-            let sources = {
-                let iter = [(path, text)];
-                FnCache::new(
-                    (move |id| Err(format!("Failed to fetch source '{}'", id))) as fn(&_) -> _,
-                )
-                .with_sources(
-                    iter.into_iter()
-                        .map(|(id, s)| (id, Source::from(s)))
-                        .collect(),
-                )
-            };
-            Report::build(ReportKind::Error, (path, self.span.range()))
-                .with_config(ariadne::Config::new().with_index_type(ariadne::IndexType::Byte))
-                .with_message(&self.message)
-                .with_label(
-                    Label::new((path, self.span.range()))
-                        .with_message(&self.message)
-                        .with_color(Color::Red),
-                )
-                .with_labels(self.contexts.iter().map(|(message, span)| {
-                    Label::new((path, span.range()))
-                        .with_message(message)
-                        .with_color(Color::Yellow)
-                }))
-                .finish()
-                .eprint(sources)
-                .unwrap()
-        })
+        Report::build(ReportKind::Error, (path.clone(), self.span.range()))
+            .with_config(ariadne::Config::new().with_index_type(ariadne::IndexType::Byte))
+            .with_message(&self.message)
+            .with_label(
+                Label::new((path, self.span.range()))
+                    .with_message(&self.message)
+                    .with_color(Color::Red),
+            )
+            .with_labels(self.contexts.iter().map(|(message, span)| {
+                let path = ctx.sources[span.source_id].full_path_string();
+                Label::new((path, span.range()))
+                    .with_message(message)
+                    .with_color(Color::Yellow)
+            }))
+            .finish()
+            .eprint(sources)
+            .unwrap()
     }
 }
 

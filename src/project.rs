@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     fs::File,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -254,28 +255,43 @@ pub fn find_root(relative_to: Option<&Path>) -> io::Result<Option<PathBuf>> {
 
 pub fn compile_dependencies(
     ctx: &mut Context,
+    target_dir: impl AsRef<Path>,
     config: &Config,
 ) -> Result<(Vec<Package>, Vec<Error>), PrecompileError> {
     let mut packages = Vec::new();
     let mut all_errors = Vec::new();
-    for dependency in &config.dependencies {
-        let target_dir = tempfile::TempDir::with_prefix("inne-")?;
-        let (maybe_package, errors) =
-            compile_git_dependency(ctx, target_dir, &dependency.git_url, &dependency.name)?;
-        if let Some(package) = maybe_package {
-            packages.push(package);
+    if !config.dependencies.is_empty() {
+        for dependency in &config.dependencies {
+            let (maybe_package, errors) =
+                compile_git_dependency(ctx, &target_dir, &dependency.git_url, &dependency.name)?;
+            if let Some(package) = maybe_package {
+                packages.push(package);
+            }
+            all_errors.extend(errors);
         }
-        all_errors.extend(errors);
     }
     Ok((packages, all_errors))
 }
 
 pub fn compile_git_dependency(
     ctx: &mut Context,
-    target_dir: impl AsRef<Path>,
+    target_parent_dir: impl AsRef<Path>,
     git_url: &str,
     project_name: &str,
 ) -> Result<(Option<Package>, Vec<Error>), PrecompileError> {
+    eprintln!("Compiling dependency '{project_name}'");
+    let target_dir_name = {
+        let mut hasher = DefaultHasher::new();
+        git_url.hash(&mut hasher);
+        encode_base64(hasher.finish())
+    };
+    let target_dir = target_parent_dir.as_ref().join(target_dir_name);
+    match std::fs::create_dir(&target_dir) {
+        Ok(()) => {}
+        // The Git may have already been cloned by a different dependency, which is fine.
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err.into()),
+    }
     let Some(project) = read_git_project(target_dir, git_url, project_name)? else {
         return Err(PrecompileError::ProjectNotInGit {
             project_name: project_name.to_string(),
@@ -290,12 +306,19 @@ pub fn read_git_project(
     git_url: &str,
     name: &str,
 ) -> io::Result<Option<Project>> {
-    let _repository = git2::Repository::clone(git_url, &target_dir).map_err(|err| {
-        io::Error::new(
-            io::ErrorKind::Other,
-            format!("Failed to clone Git from URL '{git_url}': {err}"),
-        )
-    })?;
+    match git2::Repository::clone(git_url, &target_dir) {
+        Ok(_repository) => {}
+        // The Git may have already been cloned by a different dependency, which is fine.
+        // This assumes that the repository is on the right commit and in a valid state,
+        // which may need to change in the future.
+        Err(err) if err.code() == git2::ErrorCode::Exists => {}
+        Err(err) => {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("Failed to clone Git from URL '{git_url}': {err}"),
+            ));
+        }
+    };
     let mut project = None;
     for_each_project_in_folder(target_dir, |folder| -> io::Result<()> {
         let config = read_config_in_folder(&folder)?;
@@ -356,4 +379,15 @@ fn directory_containing(path: &Path) -> io::Result<&Path> {
         io::ErrorKind::InvalidInput,
         format!("Not a file or directory path: '{}'", path.display()),
     ))
+}
+
+fn encode_base64(mut n: u64) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567890_-";
+
+    let mut encoded = String::with_capacity(11);
+    for _ in 0..11 {
+        encoded.push(TABLE[(n % 64) as usize] as _);
+        n /= 64;
+    }
+    encoded
 }
