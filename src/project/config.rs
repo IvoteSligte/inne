@@ -126,7 +126,7 @@ fn try_get_table<'doc, 'src>(
 
 #[must_use]
 fn check_package_name((name, span): (&str, Range<usize>)) -> Result<()> {
-    if !parser::is_project_name(name) {
+    if !utils::is_project_name(name) {
         return Err(Error::InvalidProjectName {
             name: name.to_string(),
             span,

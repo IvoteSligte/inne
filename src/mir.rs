@@ -2,10 +2,7 @@ use std::collections::HashMap;
 
 use crate::{Context, Error, Errors, StringSegment, SymbolId, TypedHir, typed_hir as thir};
 
-pub use crate::{
-    typed_hir::{FuncId, GlobalId, TypeDef, TypeId},
-    value::Constant,
-};
+pub use crate::typed_hir::{FuncId, GlobalId, TypeDef, TypeId};
 
 mod display;
 
@@ -52,11 +49,11 @@ impl From<&thir::TypeDef> for TypeInfo {
     }
 }
 
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub BlockId with Display
 }
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub LocalId with Display
 }
@@ -231,6 +228,37 @@ pub struct Stmt {
 pub struct Variant {
     pub index: usize,
     pub payload: Option<LocalId>,
+}
+
+pub type Int = i64;
+
+// Separated from interpreter::Value, because Value is not Send+Sync.
+#[derive(Debug, Clone)]
+pub enum Constant {
+    Nothing,
+    Int(Int),
+    Bool(bool),
+    Char(char),
+    List {
+        elements: Vec<Self>,
+        is_string: bool,
+    },
+    Map(Vec<(Self, Self)>),
+    Range {
+        start: Int,
+        end: Int,
+    },
+    Type {
+        type_id: TypeId,
+        variant: Option<ConstantVariant>,
+        fields: Vec<Self>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstantVariant {
+    pub index: usize,
+    pub payload: Option<Box<Constant>>,
 }
 
 pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> (Option<Mir>, Vec<Error>) {

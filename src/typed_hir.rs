@@ -8,9 +8,13 @@ pub use crate::hir::{
     VarDef, VarId, Variant, VariantLiteral, While,
 };
 
-use crate::{
-    Context, Error, Errors, Span, Spanned, SymbolId, hir, mir, util::write_comma_separated,
-};
+use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, mir};
+
+mod display;
+mod generic;
+
+use display::Display;
+use generic::*;
 
 /// Type-checked high-level intermediate representation.
 /// Contains type annotations for all function and variable definitions.
@@ -1316,157 +1320,4 @@ fn does_not_conform_to(left: &Type, right: &Type) -> bool {
         && right.is_known()
         && !matches!(right, Type::Generic(_))
         && expand_not_equal!(left, right, does_not_conform_to)
-}
-
-fn extract_generic_constraints(
-    value_type: &Type,
-    value_span: Span,
-    def_type: &Type,
-    def_span: Span,
-    constraints: &mut GenericConstraints,
-) {
-    macro_rules! extract {
-        ($value:expr, $def:expr) => {
-            extract_generic_constraints($value, value_span, $def, def_span, constraints)
-        };
-    }
-    if !value_type.is_known() || !def_type.is_known() {
-        return;
-    }
-    match (value_type, def_type) {
-        (Type::Generic(generic_id), _) => {
-            constraints
-                .entry(*generic_id)
-                .or_default()
-                .push((def_type.clone(), def_span));
-        }
-        (Type::List(value_element), Type::List(def_element)) => {
-            extract!(value_element, def_element)
-        }
-        (
-            Type::Map {
-                key: value_key,
-                value: value_value,
-            },
-            Type::Map {
-                key: def_key,
-                value: def_value,
-            },
-        ) => {
-            extract!(value_key, def_key);
-            extract!(value_value, def_value);
-        }
-        (
-            Type::Named {
-                id: value_id,
-                generics: value_generics,
-            },
-            Type::Named {
-                id: def_id,
-                generics: def_generics,
-            },
-        ) if *value_id != TypeId::UNKNOWN && value_id == def_id => {
-            for (value_generic, def_generic) in std::iter::zip(value_generics, def_generics) {
-                extract!(value_generic, def_generic);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Calls `func` for every generic in `r#type`.
-fn foreach_generic(r#type: &Type, func: &mut impl FnMut(GenericId)) {
-    match r#type {
-        Type::List(element) => foreach_generic(element, func),
-        Type::Map { key, value } => {
-            foreach_generic(key, func);
-            foreach_generic(value, func);
-        }
-        Type::Named { id: _, generics } => generics
-            .iter()
-            .for_each(|generic| foreach_generic(generic, func)),
-        Type::Generic(generic_id) => func(*generic_id),
-        _ => {}
-    }
-}
-
-fn substitute_generics_in_place(r#type: &mut Type, resolved: &[Type]) {
-    let substitute = |r#type| substitute_generics_in_place(r#type, resolved);
-    match r#type {
-        Type::List(element) => substitute(element),
-        Type::Map { key, value } => {
-            substitute(key);
-            substitute(value);
-        }
-        Type::Named { id: _, generics } => {
-            generics.iter_mut().for_each(|generic| substitute(generic))
-        }
-        Type::Generic(generic_id) => *r#type = resolved[generic_id.get()].clone(),
-        _ => {}
-    }
-}
-
-#[must_use]
-fn substitute_generics(r#type: &Type, resolved: &[Type]) -> Type {
-    let mut r#type = r#type.clone();
-    substitute_generics_in_place(&mut r#type, resolved);
-    r#type
-}
-
-type GenericConstraints = HashMap<GenericId, Vec<(Type, Span)>>;
-
-struct Display<'hir, T> {
-    types: &'hir [TypeDef],
-    generic_names: &'hir [(SymbolId, Span)],
-    value: T,
-}
-
-impl<T> Display<'_, T> {
-    fn with(&self, value: T) -> Self {
-        Self { value, ..*self }
-    }
-}
-
-impl std::fmt::Display for Display<'_, &'_ Type> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            types,
-            generic_names,
-            value: r#type,
-        } = self;
-        match r#type {
-            Type::Nothing | Type::Int | Type::Bool | Type::Char | Type::Range => {
-                hir::Display(*r#type).fmt(f)
-            }
-            Type::Ref(value) => write!(f, "ref {}", self.with(value)),
-            Type::List(element) => {
-                if **element == Type::Char {
-                    f.write_str("string")
-                } else {
-                    write!(f, "list<{}>", self.with(element))
-                }
-            }
-            Type::Map { key, value } => {
-                write!(f, "map<{}, {}>", self.with(key), self.with(value))
-            }
-            Type::Named { id, generics } => {
-                if *id == TypeId::UNKNOWN {
-                    f.write_str("unknown")?;
-                } else {
-                    write!(f, "{}", types[id.get()].name.0)?;
-                }
-                if !generics.is_empty() {
-                    f.write_str("<")?;
-                    write_comma_separated(f, generics.iter().map(|generic| self.with(generic)))?;
-                    f.write_str(">")?;
-                }
-                Ok(())
-            }
-            Type::Generic(generic_id) => {
-                let name = generic_names[generic_id.get()];
-                write!(f, "{}", name.0)
-            }
-            Type::UnknownGeneric => f.write_str("?"),
-        }
-    }
 }

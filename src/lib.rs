@@ -6,20 +6,19 @@ pub mod path;
 pub mod project;
 pub mod simple;
 pub mod typed_hir;
-mod util;
-pub mod value;
 
 use std::path::{Path, PathBuf};
 
-pub use error::Errors;
-pub use error::*;
+pub use context::{
+    self, Context, ModulePath, Source, SourceId, Sources, SymbolId, Symbols, source, symbol,
+};
+pub use error::{self, Error, Errors};
 pub use hir::{Hir, construct_hir};
 pub use interpreter::Interpreter;
 pub use mir::{Mir, construct_mir};
 pub use package::Package;
 pub use parser::{
-    self, Ast, Context, LexError, ModulePath, ParseError, Source, SourceId, Sources, Span, Spanned,
-    SpannedToken, StringSegment, SymbolId, Symbols, Token, ast,
+    self, Ast, LexError, ParseError, Span, Spanned, SpannedToken, StringSegment, Token, ast,
 };
 pub use path::*;
 pub use project::{
@@ -27,7 +26,7 @@ pub use project::{
     create_project, init_project,
 };
 pub use typed_hir::{TypedHir, construct_typed_hir};
-pub use value::Value;
+pub use utils;
 
 pub fn lex(ctx: &mut Context, source: SourceId) -> (Option<Vec<(Token, Span)>>, Vec<Error>) {
     let (tokens, errors) = parser::lex(ctx, source);

@@ -84,7 +84,7 @@ impl Source {
     }
 }
 
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub SourceId
 }
@@ -123,13 +123,13 @@ impl ModulePath {
         let project_name = project_name.to_string();
         let relative_path = relative_path.to_string();
 
-        debug_assert!(crate::is_project_name(&project_name));
+        debug_assert!(utils::is_project_name(&project_name));
         debug_assert!(
             std::path::Path::new(&relative_path).extension().is_none(),
             "Relative module path '{relative_path}' may not have an extension"
         );
         debug_assert!(
-            relative_path.split('/').all(crate::is_name),
+            relative_path.split('/').all(utils::is_name),
             "Invalid relative module path: '{relative_path}'"
         );
         debug_assert!(relative_path.starts_with(|c: char| c.is_ascii_alphabetic()));

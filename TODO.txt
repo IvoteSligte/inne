@@ -55,4 +55,5 @@ tooling:
 - formatter consistency tests
 - define comment syntax in LSP (if possible, otherwise in editor extensions)
 - lsp go-to-definition
-- CLI: `inne check` and `inne new`
+- CLI: `inne check` and `inne format`
+- feature flags for allowing dependencies to use Git URLs to make git2 an optional dependency

@@ -5,7 +5,8 @@ use std::{
 
 use crate::{
     Ast, Context, Error, Errors, ModulePath, Package, SourceId, Span, Spanned, StringSegment,
-    SymbolId, ast, mir, util::write_comma_separated, value::Int,
+    SymbolId, ast,
+    mir::{self, Int},
 };
 
 pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
@@ -21,15 +22,15 @@ pub(crate) use display::Display;
 // TODO: warn for unused functions and types
 // TODO: error message context for variable accessed from a different scope
 
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub VarId with Display
 }
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub GlobalId with Display
 }
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub FuncId with Display
 }
@@ -190,11 +191,11 @@ pub struct Variant {
     pub payload: Option<Spanned<Type>>,
 }
 
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub TypeId with Display
 }
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub GenericId with Display
 }

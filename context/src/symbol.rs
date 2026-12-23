@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::CONTEXT;
+use crate::CONTEXT;
 
 pub struct Symbols {
     map: HashMap<String, SymbolId>,
@@ -85,7 +85,7 @@ impl std::ops::Index<SymbolId> for Symbols {
     }
 }
 
-macros::usize_newtype! {
+utils::usize_newtype! {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub SymbolId
 }

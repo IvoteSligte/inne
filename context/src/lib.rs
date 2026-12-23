@@ -1,10 +1,12 @@
 pub mod source;
+pub mod span;
 pub mod symbol;
 
-pub use source::*;
-pub use symbol::*;
+pub use source::{ModulePath, Source, SourceId, Sources};
+pub use span::{Span, Spanned};
+pub use symbol::{SymbolId, SymbolStrIter, Symbols};
 
-scoped_tls::scoped_thread_local!(static CONTEXT: Context);
+scoped_tls::scoped_thread_local!(pub(crate) static CONTEXT: Context);
 
 pub struct Context {
     pub sources: Sources,

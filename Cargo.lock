@@ -476,12 +476,21 @@ dependencies = [
  "clap",
  "git2",
  "indentify",
+ "inne_context",
  "inne_error",
- "inne_macros",
  "inne_parser",
+ "inne_utils",
  "tempfile",
  "thiserror",
  "toml_edit",
+]
+
+[[package]]
+name = "inne_context"
+version = "0.1.0"
+dependencies = [
+ "inne_utils",
+ "scoped-tls",
 ]
 
 [[package]]
@@ -512,16 +521,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "inne_macros"
-version = "0.1.0"
-
-[[package]]
 name = "inne_parser"
 version = "0.1.0"
 dependencies = [
- "inne_macros",
- "scoped-tls",
+ "inne_context",
+ "inne_utils",
 ]
+
+[[package]]
+name = "inne_utils"
+version = "0.1.0"
 
 [[package]]
 name = "is_terminal_polyfill"

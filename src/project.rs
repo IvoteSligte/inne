@@ -153,7 +153,7 @@ pub fn create_project(name: &str) -> io::Result<()> {
 
 #[must_use]
 fn check_project_name(name: &str) -> io::Result<()> {
-    parser::is_project_name(name).ok_or_else(|| {
+    utils::is_project_name(name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("'{name}' is not a valid project name"),

@@ -1,4 +1,4 @@
-use crate::{Span, Spanned, StringSegment, SymbolId, util::write_comma_separated};
+use crate::{Span, Spanned, StringSegment, SymbolId};
 
 #[derive(Debug, Clone)]
 pub struct Ast {
@@ -291,7 +291,7 @@ impl std::fmt::Display for Type {
         name.0.with(|str| f.write_str(str))?;
         if !generics.is_empty() {
             f.write_str("<")?;
-            write_comma_separated(f, generics.iter().map(|(generic, _)| generic))?;
+            utils::write_comma_separated(f, generics.iter().map(|(generic, _)| generic))?;
             return f.write_str(">");
         }
         Ok(())

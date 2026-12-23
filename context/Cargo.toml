@@ -1,0 +1,8 @@
+[package]
+name = "inne_context"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+scoped-tls = "1.0.1"
+utils = { workspace = true }

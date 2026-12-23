@@ -1,8 +1,8 @@
-use crate::{
-    Mir, Value,
-    mir::*,
-    value::{self, Int, ValueOrPtr},
-};
+use crate::{Mir, mir::*};
+
+pub mod value;
+
+use value::{Int, Value, ValueOrPtr};
 
 const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
 

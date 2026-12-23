@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use crate::hir::TypeId;
 
-pub type Int = i64;
+pub use crate::mir::{Constant, ConstantVariant, Int};
 
 // TODO: better name for type values than just 'Type'
 
@@ -165,33 +165,4 @@ impl Ord for MapIter {
 
 pub fn create_pointer<T>(value: T) -> Ptr<T> {
     Rc::new(RefCell::new(value))
-}
-
-// Necessary to make Mir Send + Sync because Value is neither (due to Rc).
-#[derive(Debug, Clone)]
-pub enum Constant {
-    Nothing,
-    Int(Int),
-    Bool(bool),
-    Char(char),
-    List {
-        elements: Vec<Self>,
-        is_string: bool,
-    },
-    Map(Vec<(Self, Self)>),
-    Range {
-        start: Int,
-        end: Int,
-    },
-    Type {
-        type_id: TypeId,
-        variant: Option<ConstantVariant>,
-        fields: Vec<Self>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct ConstantVariant {
-    pub index: usize,
-    pub payload: Option<Box<Constant>>,
 }

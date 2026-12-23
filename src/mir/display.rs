@@ -1,8 +1,7 @@
 use super::*;
 
-use crate::{util::write_comma_separated, value::Constant};
-
 use indentify::*;
+use utils::write_comma_separated;
 
 impl std::fmt::Display for Constant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

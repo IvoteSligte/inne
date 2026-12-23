@@ -8,7 +8,8 @@ build = "./build.rs"
 clap = { workspace = true } # Binary-only
 parser = { workspace = true }
 error = { workspace = true }
-macros = { workspace = true }
+utils = { workspace = true }
+context = { workspace = true }
 indentify = { workspace = true }
 toml_edit = "0.25.21"
 git2 = { version = "0.21.0", features = ["https"] }
@@ -18,13 +19,14 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 
 [workspace]
-members = ["parser", "error", "format", "macros", "language-server"]
+members = ["parser", "error", "format", "utils", "language-server", "context"]
 
 [workspace.dependencies]
 parser = { package = "inne_parser", path = "./parser" }
 error = { package = "inne_error", path = "./error" }
 format = { package = "inne_format", path = "./format" }
-macros = { package = "inne_macros", path = "./macros" }
+utils = { package = "inne_utils", path = "./utils" }
+context = { package = "inne_context", path = "./context" }
 inne = { package = "inne", path = "." }
 indentify = "0.1.2"
 clap = { version = "4.6.7", features = ["derive"] }
