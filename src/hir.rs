@@ -53,6 +53,10 @@ impl FuncId {
     }
 }
 
+impl GlobalId {
+    pub const PROJECT_DIR: Self = Self(usize::MAX);
+}
+
 #[derive(Clone)]
 pub struct Hir {
     // funcs and types are ordered by their IDs (VarId, FuncId, TypeId)
@@ -1381,6 +1385,7 @@ impl<'ast> Constructor<'ast> {
             ast::Expr::Var(name) => {
                 match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
                     Some((id, _)) => Expr::Var(*id),
+                    None if *name == SymbolId::PROJECT_DIR => Expr::Global(GlobalId::PROJECT_DIR),
                     None if let Some((id, _)) = self.global_map.get(name) => {
                         self.cycle_checker.link_to(DefId::Global(*id));
                         Expr::Global(GlobalId(id.get()))
@@ -1711,6 +1716,7 @@ fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &
     );
     let reorder_expr = |expr: &mut Spanned<Expr>| {
         on_expr(expr, &|(expr, _): &mut Spanned<Expr>| match expr {
+            Expr::Global(id) if *id == GlobalId::PROJECT_DIR => {}
             Expr::Global(id) => *id = mapping[id.get()],
             _ => {}
         })

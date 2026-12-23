@@ -48,6 +48,10 @@ impl CompilationState {
         project: Project,
         config: CompilationStateConfig,
     ) -> Result<(), PrecompileError> {
+        let project_dir = match project.path.into_string() {
+            Ok(string) => string,
+            Err(path) => return Err(PrecompileError::ProjectPathIsNotUtf8 { path }),
+        };
         let (dependencies, errors) = compile_dependencies(ctx, target_dir, &project.config)?;
         self.errors = errors;
         if !self.errors.is_empty() {
@@ -108,7 +112,12 @@ impl CompilationState {
             self.typed_hir = Some(typed_hir.clone());
         }
         return_if_stage!(TypedHir);
-        let mir = r#try!(crate::construct_mir(ctx, &typed_hir));
+        // NOTE: When distributing a built executable binary to other devices
+        //       (which is currently unimplemented), using project.path will
+        //       not work as PROJECT_DIR builtin, since that is only a valid
+        //       path on the current device.
+        //       Instead, the path should be derived from the path to the executable.
+        let mir = r#try!(crate::construct_mir(ctx, &typed_hir, project_dir));
         if config.keep_mir {
             self.mir = Some(mir);
         }

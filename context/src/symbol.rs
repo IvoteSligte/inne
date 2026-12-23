@@ -35,6 +35,7 @@ impl Symbols {
         "contains",
         "push",
         "remove_at",
+        "PROJECT_DIR",
     ];
 
     pub fn new() -> Self {
@@ -108,6 +109,7 @@ impl SymbolId {
     pub const CONTAINS: Self = Self(10);
     pub const PUSH: Self = Self(11);
     pub const REMOVE_AT: Self = Self(12);
+    pub const PROJECT_DIR: Self = Self(13);
 
     /// Applies `f` to the string this symbol ID represents.
     ///

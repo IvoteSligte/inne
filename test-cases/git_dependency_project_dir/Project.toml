@@ -1,0 +1,4 @@
+name = "git_dependency_project_dir"
+
+[dependencies]
+dependency_project_dir = "https://github.com/IvoteSligte/inne-dependency-test.git"

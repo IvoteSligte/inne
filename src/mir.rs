@@ -192,6 +192,9 @@ pub enum Op {
         list: LocalId,
         index: LocalId,
     },
+    ProjectDir {
+        path: String,
+    },
     Format {
         args: Vec<LocalId>,
     },
@@ -261,18 +264,29 @@ pub struct ConstantVariant {
     pub payload: Option<Box<Constant>>,
 }
 
-pub fn construct_mir<'ir>(ctx: &Context, typed_hir: &'ir TypedHir) -> (Option<Mir>, Vec<Error>) {
-    ctx.with(|| Constructor::map_typed_hir(typed_hir))
+pub fn construct_mir<'ir>(
+    ctx: &Context,
+    typed_hir: &'ir TypedHir,
+    project_dir: impl ToString,
+) -> (Option<Mir>, Vec<Error>) {
+    ctx.with(|| Constructor::map_typed_hir(typed_hir, project_dir))
 }
 
 struct Constructor {
     errors: Errors,
+    /// Path to the project directory.
+    /// Must be a UTF-8 string as it can otherwise not be converted to a Inne string.
+    project_dir: String,
 }
 
 impl Constructor {
-    pub fn map_typed_hir(typed_hir: &TypedHir) -> (Option<Mir>, Vec<Error>) {
+    pub fn map_typed_hir(
+        typed_hir: &TypedHir,
+        project_dir: impl ToString,
+    ) -> (Option<Mir>, Vec<Error>) {
         let mut _self = Self {
             errors: Errors::new(),
+            project_dir: project_dir.to_string(),
         };
         let mut funcs = typed_hir
             .funcs
@@ -743,7 +757,15 @@ impl Constructor {
                 let expr_id = self.map_expr(expr, New, builder);
                 builder.push_op(Op::Copy(expr_id), target)
             }
-            thir::Expr::Global(id) => builder.push_op(Op::Global(*id), target),
+            thir::Expr::Global(id) => {
+                let op = match () {
+                    _ if *id == GlobalId::PROJECT_DIR => Op::ProjectDir {
+                        path: self.project_dir.clone(),
+                    },
+                    _ => Op::Global(*id),
+                };
+                builder.push_op(op, target)
+            }
         }
     }
 }

@@ -391,6 +391,7 @@ impl<'ir> Interpreter<'ir> {
                 ValueOrPtr::Value(value) => value.clone().into(),
                 _ => unreachable!(),
             },
+            Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
         };
         self.set_local(stmt.local_id, value_or_ptr);
     }

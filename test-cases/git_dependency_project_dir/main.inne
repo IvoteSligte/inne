@@ -1,0 +1,6 @@
+import dependency_project_dir: DEPENDENCY_PROJECT_DIR
+
+print("Dependency's project directory: '{DEPENDENCY_PROJECT_DIR}'")
+print("My project directory: '{PROJECT_DIR}'")
+print("These should not be equal.")
+

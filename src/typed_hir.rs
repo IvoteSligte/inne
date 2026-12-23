@@ -457,7 +457,10 @@ impl<'hir> TypeChecker<'hir> {
                     r#type
                 }
             }
-            Expr::Global(id) => self.globals[id.get()].clone(),
+            Expr::Global(id) => match () {
+                _ if *id == GlobalId::PROJECT_DIR => Type::string(),
+                _ => self.globals[id.get()].clone(),
+            },
             Expr::Int(_) => Type::Int,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::string(),

@@ -169,6 +169,9 @@ pub enum PrecompileError {
         project_name: String,
         git_url: String,
     },
+    #[error("The path to the project '{path}' must be valid UTF-8")]
+    ProjectPathIsNotUtf8 { path: PathBuf },
+
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -317,7 +320,9 @@ pub fn read_git_project(
         // The Git may have already been cloned by a different dependency, which is fine.
         // This assumes that the repository is on the right commit and in a valid state,
         // which may need to change in the future.
-        Err(err) if err.code() == git2::ErrorCode::Exists => {}
+        Err(err) if err.code() == git2::ErrorCode::Exists => {
+            // TODO: pull so that the repo is up-to-date
+        }
         Err(err) => {
             return Err(io::Error::new(
                 io::ErrorKind::Other,

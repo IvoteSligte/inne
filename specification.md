@@ -354,3 +354,6 @@ An Inne project consists of all `.inne` files in the same folder as a `main.inne
 Except in `main.inne`, variables and expressions in the global scope (i.e. outside of functions) may not depend on code from other files in the same project.
 
 Project names must be ASCII and start with an alphabetic character followed by characters that are each either alphanumeric or an underscore.
+
+The `PROJECT_DIR` builtin can be used to get the path to the directory containing the root `Project.toml` file.
+Compiling an Inne program will fail if the `PROJECT_DIR` path is not valid UTF-8, since Inne only supports UTF-8 strings.

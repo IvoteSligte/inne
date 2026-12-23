@@ -55,5 +55,7 @@ tooling:
 - formatter consistency tests
 - define comment syntax in LSP (if possible, otherwise in editor extensions)
 - lsp go-to-definition
-- CLI: `inne check` and `inne format`
+- CLI: `inne check`, `inne format`, and `inne clean`
 - feature flags for allowing dependencies to use Git URLs to make git2 an optional dependency
+- building for distribution to other devices
+  - add `include = [path1, path2, ...]` to Project.toml to specify which files should be included in the build

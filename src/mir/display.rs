@@ -241,6 +241,7 @@ impl std::fmt::Display for Stmt {
             GetPayload(expr) => write!(f, "GetPayload(_{expr})"),
             Deref(expr) => write!(f, "Deref(_{expr})"),
             Global(id) => write!(f, "g_{id}"),
+            ProjectDir { path } => write!(f, "ProjectDir({path:?})"),
         }
     }
 }
