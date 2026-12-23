@@ -1,11 +1,11 @@
 use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
-    Assign, AssignOp, Binary, BinaryOp, Block, Call, Choice, EmptyList, EmptyMap, Expr, Field,
-    FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId, Global,
-    GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name, Pair,
-    Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef, TypeId, TypeLiteral, Unary, UnaryOp,
-    VarDef, VarId, Variant, VariantLiteral, While,
+    Assign, AssignOp, Binary, BinaryOp, Block, Builtin, Call, Choice, EmptyList, EmptyMap, Expr,
+    Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId,
+    Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name,
+    Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef, TypeId, TypeLiteral, Unary,
+    UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
 };
 
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, mir};
@@ -457,10 +457,7 @@ impl<'hir> TypeChecker<'hir> {
                     r#type
                 }
             }
-            Expr::Global(id) => match () {
-                _ if *id == GlobalId::PROJECT_DIR => Type::string(),
-                _ => self.globals[id.get()].clone(),
-            },
+            Expr::Global(id) => self.globals[id.get()].clone(),
             Expr::Int(_) => Type::Int,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::string(),
@@ -590,6 +587,8 @@ impl<'hir> TypeChecker<'hir> {
                     "VarRef, Deref, and Copy are only created during type checking and thus cannot be analysed during it."
                 )
             }
+            Expr::Builtin(builtin) => self.check_builtin((builtin, *span)),
+            Expr::Unknown => Type::UNKNOWN,
         };
         match (required_ownership, r#type) {
             (ArgRef, r#type @ Type::Ref(_)) => r#type,
@@ -708,191 +707,7 @@ impl<'hir> TypeChecker<'hir> {
         expr_type
     }
 
-    fn check_call(&mut self, (call, span): Spanned<&mut Call>) -> Type {
-        if call.func_id == FuncId::PRINT {
-            // print(...) accepts any number of arguments of any type.
-            for arg in &mut call.args {
-                self.check_expr(arg, DontCare);
-            }
-            return Type::Nothing;
-        } else if call.func_id == FuncId::LEN {
-            // len(list/map) accepts 1 argument that is either a list or map type.
-            let maybe_collection = call
-                .args
-                .first_mut()
-                .map(|arg| self.check_expr(arg, Immediate));
-            if call.args.len() > 1 {
-                for arg in &mut call.args[1..] {
-                    self.check_expr(arg, DontCare);
-                }
-                self.errors
-                    .add("'len' only takes one argument", call.args[1].1);
-            }
-            match maybe_collection {
-                Some(collection) => {
-                    if !matches!(collection, Type::Map { .. } | Type::List(_)) {
-                        self.errors.add(
-                            format!(
-                                "'len' takes a list or map as argument, not '{}'",
-                                self.display(&collection)
-                            ),
-                            span,
-                        );
-                    }
-                }
-                None => {
-                    self.errors
-                        .add("'len' takes one argument, either a list or a map", span);
-                }
-            }
-            return Type::Int;
-        } else if call.func_id == FuncId::CONTAINS {
-            // contains(list/map, value) accepts 2 arguments, where the first is either
-            // a list or map type and the second is its element or key type.
-            let first = call
-                .args
-                .get_mut(0)
-                .map(|arg| (self.check_expr(arg, Immediate), arg.1));
-            let second = call
-                .args
-                .get_mut(1)
-                .map(|arg| (self.check_expr(arg, Immediate), arg.1));
-            match first.zip(second) {
-                Some(((collection, collection_span), (contains_key, contains_key_span))) => {
-                    for arg in &mut call.args[2..] {
-                        self.check_expr(arg, DontCare);
-                    }
-                    match collection {
-                        Type::Map { key, value: _ } => {
-                            if not_equal(&contains_key, &key) {
-                                self.errors.add(
-                                    format!(
-                                        "The second argument of 'contains' must be '{}', the key type of the map, not '{}'",
-                                        self.display(&key),
-                                        self.display(&contains_key),
-                                    ),
-                                    contains_key_span,
-                                );
-                            }
-                        }
-                        Type::List(element) => {
-                            if not_equal(&contains_key, &element) {
-                                self.errors.add(
-                                    format!(
-                                        "The second argument of 'contains' must be '{}', the element type of the list, not '{}'",
-                                        self.display(&element),
-                                        self.display(&contains_key),
-                                    ),
-                                    contains_key_span,
-                                );
-                            }
-                        }
-                        _ => self.errors.add(
-                            format!(
-                                "The first argument of 'contains' must be a list or map, not '{}'",
-                                self.display(&collection)
-                            ),
-                            collection_span,
-                        ),
-                    }
-                }
-                None => {
-                    self.errors.add(
-                        "'contains' takes two arguments, a list or map, and a value",
-                        span,
-                    );
-                }
-            }
-            return Type::Bool;
-        } else if call.func_id == FuncId::PUSH {
-            // push(list, value) accepts 2 arguments, where the first
-            // is a list type and the second is its element type.
-            let first = call
-                .args
-                .get_mut(0)
-                .map(|arg| (self.check_expr(arg, Immediate), arg.1));
-            let second = call
-                .args
-                .get_mut(1)
-                .map(|arg| (self.check_expr(arg, Owned), arg.1));
-            match first.zip(second) {
-                Some(((list, list_span), (push_element, push_element_span))) => {
-                    for arg in &mut call.args[2..] {
-                        self.check_expr(arg, DontCare);
-                    }
-                    match list {
-                        Type::List(element) => {
-                            if not_equal(&push_element, &element) {
-                                self.errors.add(
-                                    format!(
-                                        "The second argument of 'push' must be '{}', the element type of the list, not '{}'",
-                                        self.display(&element),
-                                        self.display(&push_element),
-                                    ),
-                                    push_element_span,
-                                );
-                            }
-                        }
-                        _ => self.errors.add(
-                            format!(
-                                "The first argument of 'push' must be a list, not '{}'",
-                                self.display(&list)
-                            ),
-                            list_span,
-                        ),
-                    }
-                }
-                None => {
-                    self.errors
-                        .add("'push' takes two arguments: a list and a value", span);
-                }
-            }
-            return Type::Nothing;
-        } else if call.func_id == FuncId::REMOVE_AT {
-            // remove_at(list, index) accepts 2 arguments, where the first
-            // is a list type and the second is Int.
-            let first = call
-                .args
-                .get_mut(0)
-                .map(|arg| (self.check_expr(arg, ArgRef), arg.1));
-            let second = call
-                .args
-                .get_mut(1)
-                .map(|arg| (self.check_expr(arg, Owned), arg.1));
-            match first.zip(second) {
-                Some(((list, list_span), (index, index_span))) => {
-                    for arg in &mut call.args[2..] {
-                        self.check_expr(arg, DontCare);
-                    }
-                    match list {
-                        Type::List(element) => {
-                            if not_equal(&index, &Type::Int) {
-                                self.errors.add(
-                                    format!(
-                                        "The second argument of 'remove_at' must be an 'Int' index, not '{}'",
-                                        self.display(&index),
-                                    ),
-                                    index_span,
-                                );
-                            }
-                            return *element;
-                        }
-                        _ => self.errors.add(
-                            format!(
-                                "The first argument of 'push' must be a list, not '{}'",
-                                self.display(&list)
-                            ),
-                            list_span,
-                        ),
-                    }
-                }
-                None => {
-                    self.errors
-                        .add("'push' takes two arguments: a list and a value", span);
-                }
-            }
-            return Type::UNKNOWN;
-        }
+    fn check_call(&mut self, (call, _): Spanned<&mut Call>) -> Type {
         let &FuncSignature {
             name: func_name,
             generics,
@@ -901,36 +716,12 @@ impl<'hir> TypeChecker<'hir> {
             num_locals: _,
         } = &self.func_signatures[call.func_id.get()];
         let args = &mut call.args;
-        if params.len() > args.len() {
-            let closing_paren_span = Span {
-                start: span.end - 1,
-                ..span
-            };
-            let extra_needed = params.len() - args.len();
-            let message = format!(
-                "This function needs {} more argument{}",
-                extra_needed,
-                s_if_not_1(extra_needed)
-            );
-            self.errors.add(message, closing_paren_span);
-        }
-        if params.len() < args.len() {
-            let (_, first_arg_after_params_span) = args[params.len()];
-            let (_, last_arg_span) = args.last().unwrap();
-            let after_params_span = Span {
-                start: first_arg_after_params_span.start,
-                ..*last_arg_span
-            };
-            let message = format!(
-                "This function only takes {} argument{}. {} argument{} passed",
-                params.len(),
-                s_if_not_1(params.len()),
-                args.len(),
-                s_if_not_1(params.len()),
-            );
-            self.errors.add(message, after_params_span);
-        }
         let mut generic_constraints = HashMap::new();
+        debug_assert_eq!(
+            args.len(),
+            params.len(),
+            "Argument count should have been checked in HIR"
+        );
         for (arg, param) in std::iter::zip(args, params) {
             let ownership = match param.r#type.0.is_ref() {
                 true => ArgRef,
@@ -1162,6 +953,140 @@ impl<'hir> TypeChecker<'hir> {
         }
     }
 
+    fn check_builtin(&mut self, (builtin, span): Spanned<&mut Builtin>) -> Type {
+        match builtin {
+            Builtin::Print { args } => {
+                // print(...) accepts any number of arguments of any type.
+                for arg in args {
+                    self.check_expr(arg, DontCare);
+                }
+                Type::Nothing
+            }
+            Builtin::Len { collection } => {
+                // len(list/map) accepts 1 argument that is either a list or map type.
+                let collection = self.check_expr(collection, Immediate);
+                if !matches!(collection, Type::Map { .. } | Type::List(_)) {
+                    self.errors.add(
+                        format!(
+                            "'len' takes a list or map as argument, not '{}'",
+                            self.display(&collection)
+                        ),
+                        span,
+                    );
+                }
+                Type::Int
+            }
+            Builtin::Contains { collection, key } => {
+                // contains(list/map, value) accepts 2 arguments, where the first is either
+                // a list or map type and the second is its element or key type.
+                let collection_span = collection.1;
+                let key_span = key.1;
+                let collection = self.check_expr(collection, Immediate);
+                let key = self.check_expr(key, Immediate);
+                match collection {
+                    Type::Map {
+                        key: collection_key,
+                        value: _,
+                    } => {
+                        if not_equal(&key, &collection_key) {
+                            self.errors.add(
+                                format!(
+                                    "The second argument of 'contains' must be '{}', the key type of the map, not '{}'",
+                                    self.display(&collection_key),
+                                    self.display(&key),
+                                ),
+                                key_span,
+                            );
+                        }
+                    }
+                    Type::List(element) => {
+                        if not_equal(&key, &element) {
+                            self.errors.add(
+                                format!(
+                                    "The second argument of 'contains' must be '{}', the element type of the list, not '{}'",
+                                    self.display(&element),
+                                    self.display(&key),
+                                ),
+                                key_span,
+                            );
+                        }
+                    }
+                    _ => self.errors.add(
+                        format!(
+                            "The first argument of 'contains' must be a list or map, not '{}'",
+                            self.display(&collection)
+                        ),
+                        collection_span,
+                    ),
+                }
+                Type::Bool
+            }
+            Builtin::Push { list, value } => {
+                // push(list, value) accepts 2 arguments, where the first
+                // is a list type and the second is its element type.
+                let list_span = list.1;
+                let value_span = value.1;
+                let list = self.check_expr(list, Immediate);
+                let value = self.check_expr(value, Owned);
+                match list {
+                    Type::List(element) => {
+                        if not_equal(&value, &element) {
+                            self.errors.add(
+                                format!(
+                                    "The second argument of 'push' must be '{}', the element type of the list, not '{}'",
+                                    self.display(&element),
+                                    self.display(&value),
+                                ),
+                                value_span,
+                            );
+                        }
+                    }
+                    _ => self.errors.add(
+                        format!(
+                            "The first argument of 'push' must be a list, not '{}'",
+                            self.display(&list)
+                        ),
+                        list_span,
+                    ),
+                }
+                Type::Nothing
+            }
+            Builtin::RemoveAt { list, index } => {
+                // remove_at(list, index) accepts 2 arguments, where the first
+                // is a list type and the second is Int.
+                let list_span = list.1;
+                let index_span = index.1;
+                let list = self.check_expr(list, ArgRef);
+                let index = self.check_expr(index, Owned);
+                match list {
+                    Type::List(element) => {
+                        if not_equal(&index, &Type::Int) {
+                            self.errors.add(
+                                format!(
+                                    "The second argument of 'remove_at' must be an 'Int' index, not '{}'",
+                                    self.display(&index),
+                                ),
+                                index_span,
+                            );
+                        }
+                        *element
+                    }
+                    _ => {
+                        self.errors.add(
+                            format!(
+                                "The first argument of 'push' must be a list, not '{}'",
+                                self.display(&list)
+                            ),
+                            list_span,
+                        );
+                        Type::UNKNOWN
+                    }
+                }
+            }
+            Builtin::ProjectDir => Type::string(),
+        }
+    }
+
     fn with_func_signature<T>(
         &mut self,
         func: &'hir FuncSignature<'hir>,
@@ -1260,12 +1185,6 @@ impl<'hir> TypeChecker<'hir> {
     fn display<'a>(&'a self, r#type: &'a Type) -> Display<'a, &'a Type> {
         self.display_with_generics(r#type, self.current_generics)
     }
-}
-
-/// Returns a literal string of "s" if the given value is exactly 1.
-/// Useful for conditionally pluralizing words.
-fn s_if_not_1(n: usize) -> &'static str {
-    if n != 1 { "s" } else { "" }
 }
 
 macro_rules! expand_not_equal {

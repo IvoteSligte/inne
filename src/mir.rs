@@ -633,25 +633,9 @@ impl Constructor {
                     .map(|arg| self.map_expr(&arg.0, New, builder))
                     .collect();
                 builder.push_op(
-                    match () {
-                        _ if *func_id == FuncId::PRINT => Op::Print { args: arg_ids },
-                        _ if *func_id == FuncId::LEN => Op::Len(arg_ids[0]),
-                        _ if *func_id == FuncId::CONTAINS => Op::Contains {
-                            collection: arg_ids[0],
-                            key: arg_ids[1],
-                        },
-                        _ if *func_id == FuncId::PUSH => Op::Push {
-                            list: arg_ids[0],
-                            value: arg_ids[1],
-                        },
-                        _ if *func_id == FuncId::REMOVE_AT => Op::RemoveAt {
-                            list: arg_ids[0],
-                            index: arg_ids[1],
-                        },
-                        _ => Op::Call {
-                            func_id: *func_id,
-                            args: arg_ids,
-                        },
+                    Op::Call {
+                        func_id: *func_id,
+                        args: arg_ids,
                     },
                     target,
                 )
@@ -757,14 +741,34 @@ impl Constructor {
                 let expr_id = self.map_expr(expr, New, builder);
                 builder.push_op(Op::Copy(expr_id), target)
             }
-            thir::Expr::Global(id) => {
-                let op = match () {
-                    _ if *id == GlobalId::PROJECT_DIR => Op::ProjectDir {
+            thir::Expr::Global(id) => builder.push_op(Op::Global(*id), target),
+            thir::Expr::Builtin(builtin) => {
+                let mut map = |arg: &thir::SpannedExpr| self.map_expr(&arg.0, New, builder);
+                let op = match builtin {
+                    thir::Builtin::Print { args } => Op::Print {
+                        args: args.iter().map(map).collect(),
+                    },
+                    thir::Builtin::Len { collection } => Op::Len(map(collection)),
+                    thir::Builtin::Contains { collection, key } => Op::Contains {
+                        collection: map(collection),
+                        key: map(key),
+                    },
+                    thir::Builtin::Push { list, value } => Op::Push {
+                        list: map(list),
+                        value: map(value),
+                    },
+                    thir::Builtin::RemoveAt { list, index } => Op::RemoveAt {
+                        list: map(list),
+                        index: map(index),
+                    },
+                    thir::Builtin::ProjectDir => Op::ProjectDir {
                         path: self.project_dir.clone(),
                     },
-                    _ => Op::Global(*id),
                 };
                 builder.push_op(op, target)
+            }
+            thir::Expr::Unknown => {
+                unreachable!("Found typed_hir::Expr::Unknown while trying to construct MIR")
             }
         }
     }

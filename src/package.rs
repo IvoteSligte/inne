@@ -77,7 +77,7 @@ impl Package {
         map_list!(
             &typed_hir.funcs,
             func_map,
-            |func: &hir::Func, name: hir::Name| (func.id, name.1)
+            |func: &hir::Func, name: hir::Name| (func.id, name.1, func.params.len())
         );
         map_list!(
             &typed_hir.types,
@@ -243,8 +243,8 @@ impl Package {
                 modules.push(hir::Module::new_dependency(
                     map_source(*source_id),
                     // Since functions are appended, the FuncId needs to increase appropriately.
-                    map_list!(func_map, |(func_id, span): (FuncId, _)| {
-                        (FuncId(funcs.len() + func_id.get()), span)
+                    map_list!(func_map, |(func_id, span, num_params): (FuncId, _, _)| {
+                        (FuncId(funcs.len() + func_id.get()), span, num_params)
                     }),
                     map_list!(type_map, |(type_id, span, num_generics): (TypeId, _, _)| {
                         (TypeId(types.len() + type_id.get()), span, num_generics)

@@ -41,20 +41,6 @@ impl VarId {
 
 impl FuncId {
     pub const UNKNOWN: Self = Self(usize::MAX);
-    pub const PRINT: Self = Self(usize::MAX - 1);
-    pub const LEN: Self = Self(usize::MAX - 2);
-    pub const CONTAINS: Self = Self(usize::MAX - 3);
-    pub const PUSH: Self = Self(usize::MAX - 4);
-    pub const REMOVE_AT: Self = Self(usize::MAX - 5);
-
-    pub const fn is_builtin(&self) -> bool {
-        // Assumes that REMOVE_AT is the builtin with the lowest internal value.
-        self.get() >= Self::REMOVE_AT.get()
-    }
-}
-
-impl GlobalId {
-    pub const PROJECT_DIR: Self = Self(usize::MAX);
 }
 
 #[derive(Clone)]
@@ -311,13 +297,16 @@ pub enum Expr {
     Range(Range),
     Var(VarId),
     Global(GlobalId),
-    /// Only for Typed-HIR
-    VarRef(VarId),
     Int(Int),
     Bool(bool),
     Char(char),
     String(StringSegment),
     FormatString(FormatString),
+    Builtin(Builtin),
+    /// Invalid expression with unknown content.
+    Unknown,
+    /// Only for Typed-HIR
+    VarRef(VarId),
     /// Only for Typed-HIR
     Deref(Box<Self>),
     /// Only for Typed-HIR
@@ -351,6 +340,29 @@ pub struct Call {
     pub name: Name,
     pub func_id: FuncId,
     pub args: Vec<SpannedExpr>,
+}
+
+#[derive(Clone)]
+pub enum Builtin {
+    Print {
+        args: Vec<SpannedExpr>,
+    },
+    Len {
+        collection: Box<SpannedExpr>,
+    },
+    Contains {
+        collection: Box<SpannedExpr>,
+        key: Box<SpannedExpr>,
+    },
+    Push {
+        list: Box<SpannedExpr>,
+        value: Box<SpannedExpr>,
+    },
+    RemoveAt {
+        list: Box<SpannedExpr>,
+        index: Box<SpannedExpr>,
+    },
+    ProjectDir,
 }
 
 #[derive(Clone)]
@@ -507,8 +519,8 @@ pub fn construct_hir<'ast>(
     Constructor::map_ast_project(ctx, modules, dependencies)
 }
 
-/// Maps a name to its ID and the definition's name's span.
-pub type FuncMap = HashMap<SymbolId, (FuncId, Span)>;
+/// Maps a name to its ID, the definition's name's span, and its number of parameters.
+pub type FuncMap = HashMap<SymbolId, (FuncId, Span, usize)>;
 /// Maps a name to its ID, the definition's name's span, and its number of generics.
 pub type TypeMap = HashMap<SymbolId, (TypeId, Span, usize)>;
 /// Maps a name to its ID and the definition's name's span.
@@ -724,11 +736,11 @@ impl<'ast> Constructor<'ast> {
 
         for stmt in stmts {
             match stmt {
-                ast::Stmt::Func(ast::Func { name, .. }) => {
+                ast::Stmt::Func(ast::Func { name, params, .. }) => {
                     if check_func_not_exists(&mut self.func_map, &mut self.errors, *name) {
                         let id = FuncId(self.next_func_index);
                         self.next_func_index += 1;
-                        self.func_map.insert(name.0, (id, name.1));
+                        self.func_map.insert(name.0, (id, name.1, params.len()));
                     }
                 }
                 ast::Stmt::TypeDef(ast::TypeDef { name, generics, .. }) => {
@@ -1008,7 +1020,7 @@ impl<'ast> Constructor<'ast> {
                         }
                     }
                     // Get ID of function using previously registered mapping.
-                    let (id, registered_span) = self.func_map[&name.0];
+                    let (id, registered_span, _) = self.func_map[&name.0];
                     self.cycle_checker.set_current_def(DefId::Func(id));
 
                     // Functions cannot access variables in the global scope.
@@ -1208,6 +1220,7 @@ impl<'ast> Constructor<'ast> {
 
     #[must_use]
     fn map_expr(&mut self, (expr, span): &'ast ast::SpannedExpr) -> SpannedExpr {
+        let unknown = || (Expr::Unknown, Span::entire_source(span.source_id));
         let expr = match expr {
             ast::Expr::Binary(ast::Binary { op, left, right }) => Expr::Binary(Binary {
                 op: *op,
@@ -1219,27 +1232,102 @@ impl<'ast> Constructor<'ast> {
                 expr: Box::new(self.map_expr(expr)),
             }),
             ast::Expr::Call(ast::Call { name, args }) => {
-                let func_id = match self.func_map.get(&name.0) {
-                    Some((func_id, _)) => *func_id,
-                    None if name.0 == SymbolId::PRINT => FuncId::PRINT,
-                    None if name.0 == SymbolId::LEN => FuncId::LEN,
-                    None if name.0 == SymbolId::CONTAINS => FuncId::CONTAINS,
-                    None if name.0 == SymbolId::PUSH => FuncId::PUSH,
-                    None if name.0 == SymbolId::REMOVE_AT => FuncId::REMOVE_AT,
+                let args = args
+                    .iter()
+                    .map(|elem| self.map_expr(elem))
+                    .collect::<Vec<_>>();
+                let mut args = args.into_iter();
+                macro_rules! next_arg {
+                    ($error_message:expr) => {{
+                        args.next().unwrap_or_else(|| {
+                            self.errors.add($error_message, *span);
+                            unknown()
+                        })
+                    }};
+                }
+                match self.func_map.get(&name.0) {
+                    Some((func_id, _, num_params)) => {
+                        self.cycle_checker.link_to(DefId::Func(*func_id));
+                        let mut args = args.collect::<Vec<_>>();
+                        if args.len() < *num_params {
+                            self.errors.add(
+                                format!(
+                                    "The function '{}' takes {} parameters, but found only {}",
+                                    name.0,
+                                    num_params,
+                                    args.len()
+                                ),
+                                name.1,
+                            );
+                            args.extend((0..(*num_params - args.len())).map(|_| unknown()));
+                        }
+                        if args.len() > *num_params {
+                            self.errors.add(
+                                format!(
+                                    "The function '{}' only takes {} parameters, but found {}",
+                                    name.0,
+                                    num_params,
+                                    args.len()
+                                ),
+                                name.1,
+                            );
+                            args.truncate(*num_params);
+                        }
+                        Expr::Call(Call {
+                            name: *name,
+                            func_id: *func_id,
+                            args,
+                        })
+                    }
+                    None if name.0 == SymbolId::PRINT => Expr::Builtin(Builtin::Print {
+                        args: args.collect(),
+                    }),
+                    None if name.0 == SymbolId::LEN => {
+                        let collection =
+                            next_arg!("'len' takes one argument, either a list or a map");
+                        if let Some(second_arg) = args.next() {
+                            self.errors
+                                .add("'len' only takes one argument", second_arg.1);
+                        }
+                        Expr::Builtin(Builtin::Len {
+                            collection: Box::new(collection),
+                        })
+                    }
+                    None if name.0 == SymbolId::CONTAINS => {
+                        let mut next = || {
+                            next_arg!("'contains' takes two arguments, a list or map, and a value")
+                        };
+                        Expr::Builtin(Builtin::Contains {
+                            collection: Box::new(next()),
+                            key: Box::new(next()),
+                        })
+                    }
+                    None if name.0 == SymbolId::PUSH => {
+                        let mut next =
+                            || next_arg!("'push' takes two arguments: a list and a value");
+                        let list = Box::new(next());
+                        let value = Box::new(next());
+                        Expr::Builtin(Builtin::Push { list, value })
+                    }
+                    None if name.0 == SymbolId::REMOVE_AT => {
+                        let mut next =
+                            || next_arg!("'remove_at' takes two arguments: a list and an index");
+                        let list = Box::new(next());
+                        let index = Box::new(next());
+                        Expr::Builtin(Builtin::RemoveAt { list, index })
+                    }
                     None => {
-                        // TODO: add context if function is defined as variable
+                        // TODO: add context if function is defined as variable, global, or type
                         // TODO: add similarly named functions as context
                         self.errors
                             .add(format!("Unknown function '{}'", name.0), name.1);
-                        FuncId::UNKNOWN
+                        Expr::Call(Call {
+                            name: *name,
+                            func_id: FuncId::UNKNOWN,
+                            args: args.collect(),
+                        })
                     }
-                };
-                self.cycle_checker.link_to(DefId::Func(func_id));
-                Expr::Call(Call {
-                    name: *name,
-                    func_id,
-                    args: args.iter().map(|elem| self.map_expr(elem)).collect(),
-                })
+                }
             }
             ast::Expr::EmptyList(ast::EmptyList { element_type }) => Expr::EmptyList(EmptyList {
                 element_type: self.map_type(element_type),
@@ -1385,7 +1473,7 @@ impl<'ast> Constructor<'ast> {
             ast::Expr::Var(name) => {
                 match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
                     Some((id, _)) => Expr::Var(*id),
-                    None if *name == SymbolId::PROJECT_DIR => Expr::Global(GlobalId::PROJECT_DIR),
+                    None if *name == SymbolId::PROJECT_DIR => Expr::Builtin(Builtin::ProjectDir),
                     None if let Some((id, _)) = self.global_map.get(name) => {
                         self.cycle_checker.link_to(DefId::Global(*id));
                         Expr::Global(GlobalId(id.get()))
@@ -1677,7 +1765,7 @@ fn report_duplicate(errors: &mut Errors, item_name: &str, name: Name, prev_span:
 
 /// Returns `false` and adds an error if the function exists.
 fn check_func_not_exists(func_map: &mut FuncMap, errors: &mut Errors, name: Name) -> bool {
-    if let Some(&(_, prev_span)) = func_map.get(&name.0) {
+    if let Some(&(_, prev_span, _)) = func_map.get(&name.0) {
         report_duplicate(errors, "Function", name, prev_span);
         return false;
     }
@@ -1716,7 +1804,6 @@ fn reorder_globals(funcs: &mut Vec<Func>, globals: &mut Vec<Global>, ordering: &
     );
     let reorder_expr = |expr: &mut Spanned<Expr>| {
         on_expr(expr, &|(expr, _): &mut Spanned<Expr>| match expr {
-            Expr::Global(id) if *id == GlobalId::PROJECT_DIR => {}
             Expr::Global(id) => *id = mapping[id.get()],
             _ => {}
         })
@@ -1817,6 +1904,7 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
         };
     }
     f(expr);
+    use crate::hir::Builtin;
     use Expr::*;
     match &mut expr.0 {
         Binary(binary) => {
@@ -1850,7 +1938,15 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             .iter_mut()
             .for_each(|(_, expr)| on_expr!(*expr)),
         Int(_) | Bool(_) | Char(_) | String(_) | Var(_) | Global(_) | EmptyList(_)
-        | EmptyMap(_) => {}
+        | EmptyMap(_) | Unknown => {}
         VarRef(_) | Deref(_) | Copy(_) => unreachable!(),
+        Builtin(builtin) => match builtin {
+            Builtin::Print { args } => on_expr!(each args),
+            Builtin::Len { collection } => on_expr!(*collection),
+            Builtin::Contains { collection, key } => on_expr!(*collection, *key),
+            Builtin::Push { list, value } => on_expr!(*list, *value),
+            Builtin::RemoveAt { list, index } => on_expr!(*list, *index),
+            Builtin::ProjectDir => {}
+        },
     }
 }

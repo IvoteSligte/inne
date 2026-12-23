@@ -52,7 +52,6 @@ impl CycleChecker {
     }
 
     pub fn add_def(&mut self, def_id: DefId) {
-        debug_assert!(!def_id.is_builtin());
         let exists = self
             .dependency_map
             .insert(def_id, Default::default())
@@ -62,7 +61,6 @@ impl CycleChecker {
 
     pub fn set_current_def(&mut self, def_id: DefId) {
         debug_assert!(self.current_def_id.is_none());
-        debug_assert!(!def_id.is_builtin());
         self.current_def_id = Some(def_id);
         self.dependency_map.entry(def_id).or_default();
     }
@@ -72,10 +70,6 @@ impl CycleChecker {
     }
 
     pub fn link_to(&mut self, other: DefId) {
-        if other.is_builtin() {
-            // Builtins can never form cycles.
-            return;
-        }
         if let Some(current) = self.current_def_id {
             self.dependency_map
                 .entry(current)
@@ -191,13 +185,6 @@ impl DefId {
         match self {
             DefId::Global(global_id) => Some(global_id),
             DefId::Func(_) => None,
-        }
-    }
-
-    pub const fn is_builtin(&self) -> bool {
-        match self {
-            DefId::Global(_) => false,
-            DefId::Func(func_id) => func_id.is_builtin(),
         }
     }
 }

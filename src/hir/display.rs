@@ -1,4 +1,5 @@
 use super::*;
+
 use indentify::*;
 use utils::write_comma_separated;
 
@@ -257,8 +258,27 @@ impl std::fmt::Display for Expr {
             Expr::VarRef(_) | Expr::Deref(_) | Expr::Copy(_) => {
                 unreachable!("VarRef, Deref, and Copy are only generated in the Typed-HIR stage.")
             }
+            Expr::Builtin(builtin) => match builtin {
+                Builtin::Print { args } => write_call(f, "Print", args),
+                Builtin::Len { collection } => write_call(f, "Len", [&**collection]),
+                Builtin::Contains { collection, key } => {
+                    write_call(f, "Contains", [&**collection, &**key])
+                }
+                Builtin::Push { list, value } => write_call(f, "Push", [&**list, &**value]),
+                Builtin::RemoveAt { list, index } => write_call(f, "RemoveAt", [&**list, &**index]),
+                Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
+            },
+            Expr::Unknown => f.write_str("<unknown>"),
         }
     }
+}
+
+fn write_call<'a>(
+    f: &mut std::fmt::Formatter<'_>,
+    name: &str,
+    args: impl IntoIterator<Item = &'a SpannedExpr>,
+) -> std::fmt::Result {
+    utils::write_function_call(f, name, args.into_iter().map(|(arg, _)| arg))
 }
 
 impl std::fmt::Display for Pair {

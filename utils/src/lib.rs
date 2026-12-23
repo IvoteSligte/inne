@@ -44,3 +44,13 @@ pub fn write_comma_separated(
         item.fmt(f)?;
     })
 }
+
+pub fn write_function_call(
+    f: &mut std::fmt::Formatter<'_>,
+    name: &str,
+    args: impl IntoIterator<Item = impl std::fmt::Display>,
+) -> Result<(), std::fmt::Error> {
+    write!(f, "{name}(")?;
+    write_comma_separated(f, args)?;
+    f.write_str(")")
+}
