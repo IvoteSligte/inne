@@ -1,4 +1,4 @@
-use std::process::exit;
+use std::{path::Path, process::exit};
 
 use clap::Parser;
 use inne::*;
@@ -38,7 +38,7 @@ fn run(args: &Args) -> bool {
             Some(stage) => CompilationStateConfig::only_stage(stage),
             None => CompilationStateConfig::only_mir(),
         };
-        let state = match project.compile_to_state(&mut ctx, state_config) {
+        let state = match project.compile(&mut ctx, None::<&Path>, state_config) {
             Ok(ok) => ok,
             Err(err) => {
                 eprintln!("Project error: {}", err);
@@ -82,6 +82,7 @@ fn main() {
             }
         },
         Some(Command::Init) => match init_project("") {
+            // TODO: also initialize git repo (and prompt if git is not installed)
             Ok(()) => true,
             Err(err) => {
                 eprintln!("Failed to initialize project: {err}");

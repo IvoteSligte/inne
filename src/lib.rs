@@ -9,7 +9,7 @@ pub mod typed_hir;
 mod util;
 pub mod value;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use error::Errors;
 pub use error::*;
@@ -54,7 +54,10 @@ pub fn parse(
 /// `root_path` is an optional path to the project root (i.e. `main.inne` file).
 /// A root file is searched for relative to the current working directory if `root_path` is `None`.
 /// Returns `true` on success.
-pub fn compile_and_run(root_path: Option<PathBuf>) -> bool {
+///
+/// Uses a default target directory if `target_dir` is `None`. See [Project::compile] for more info.
+/// Due to type system restrictions, the type of `None` must be specified, e.g. `None::<&Path>`.
+pub fn compile_and_run(root_path: Option<PathBuf>, target_dir: Option<impl AsRef<Path>>) -> bool {
     use simple::*;
 
     (|| {
@@ -62,7 +65,7 @@ pub fn compile_and_run(root_path: Option<PathBuf>) -> bool {
         let root_path = root_path.or_else(find_project_root)?;
         let project = read_project(&root_path)?;
         let mut ctx = Context::new();
-        let package = compile_project(&mut ctx, project)?;
+        let package = compile_project(&mut ctx, target_dir, project)?;
         Interpreter::run(&package.mir);
         Some(())
     })()

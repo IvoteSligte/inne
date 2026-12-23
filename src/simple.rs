@@ -7,6 +7,8 @@ use crate::{
     Ast, Context, Error, Hir, Mir, Package, Project, SourceId, SpannedToken, TypedHir, project,
 };
 
+// TODO: get rid of this module and just provide convenience functions for error handling
+
 pub fn find_project_root() -> Option<PathBuf> {
     match project::find_root(None) {
         Ok(Some(path)) => Some(path),
@@ -72,10 +74,14 @@ pub fn construct_mir<'typed_hir, 'src: 'typed_hir>(
     eprint_on_error!(ctx, crate::construct_mir(ctx, typed_hir))
 }
 
-pub fn compile_project(ctx: &mut Context, project: Project) -> Option<Package> {
+pub fn compile_project(
+    ctx: &mut Context,
+    target_dir: Option<impl AsRef<Path>>,
+    project: Project,
+) -> Option<Package> {
     eprint_on_error!(
         ctx,
-        match project.compile(ctx) {
+        match project.compile_to_package(ctx, target_dir) {
             Ok(ok) => ok,
             Err(compile_error) => {
                 eprintln!("Failed to compile project: {compile_error}");

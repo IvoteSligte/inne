@@ -80,7 +80,7 @@ impl Project {
             }
             self.name = project.config.name.clone();
         }
-        let state = r#try!(project.compile_to_state(&mut ctx, config));
+        let state = r#try!(project.compile(&mut ctx, None::<&Path>, config));
         (ctx, Some(state))
     }
 }

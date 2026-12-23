@@ -27,11 +27,16 @@ pub struct CompilationState {
 impl CompilationState {
     pub fn compile(
         ctx: &mut Context,
+        target_dir: Option<impl AsRef<Path>>,
         project: Project,
         config: CompilationStateConfig,
     ) -> Result<Self, PrecompileError> {
         let mut _self = Self::default();
-        _self.fill(ctx, project, config)?;
+        let target_dir = target_dir
+            .map(|path| path.as_ref().to_path_buf())
+            .or_else(|| std::env::var_os("INNE_TARGET_DIR").map(Into::into))
+            .unwrap_or_else(|| project.path.join("target"));
+        _self.fill(ctx, &target_dir, project, config)?;
         Ok(_self)
     }
 
@@ -39,10 +44,10 @@ impl CompilationState {
     fn fill(
         &mut self,
         ctx: &mut Context,
+        target_dir: &Path,
         project: Project,
         config: CompilationStateConfig,
     ) -> Result<(), PrecompileError> {
-        let target_dir = tempfile::TempDir::with_prefix("inne-")?;
         let (dependencies, errors) = compile_dependencies(ctx, target_dir, &project.config)?;
         self.errors = errors;
         if !self.errors.is_empty() {

@@ -49,7 +49,9 @@ fn create_tests_for_directory(
             "#[test]
 fn {test_name}() {{
     let root_path = std::path::PathBuf::from(\"{test_path_str}\");
-    let success = inne::compile_and_run(Some(root_path));
+    let target_dir = tempfile::TempDir::with_prefix(\"inne-test-\")
+         .expect(\"Failed to create temporary directory for compilation.\");
+    let success = inne::compile_and_run(Some(root_path), Some(target_dir));
     {assertion}
 }}
 "

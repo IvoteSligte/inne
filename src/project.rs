@@ -56,26 +56,38 @@ impl Project {
         })
     }
 
-    #[must_use]
-    pub fn compile_to_state(
-        self,
-        ctx: &mut Context,
-        config: CompilationStateConfig,
-    ) -> Result<CompilationState, PrecompileError> {
-        CompilationState::compile(ctx, self, config)
-    }
-
+    /// Uses a default target directory if `target_dir` is `None`.
+    /// It first checks if the environment variable `INNE_TARGET_DIR` is set
+    /// and otherwise uses a folder named `target` relative to the project root.
+    ///
+    /// Due to type system restrictions, the type of `None` must be specified, e.g. `None::<&Path>`.
     #[must_use]
     pub fn compile(
         self,
         ctx: &mut Context,
+        target_dir: Option<impl AsRef<Path>>,
+        config: CompilationStateConfig,
+    ) -> Result<CompilationState, PrecompileError> {
+        CompilationState::compile(ctx, target_dir, self, config)
+    }
+
+    /// Uses a default target directory if `target_dir` is `None`.
+    /// It first checks if the environment variable `INNE_TARGET_DIR` is set
+    /// and otherwise uses a folder named `target` relative to the project root.
+    ///
+    /// Due to type system restrictions, the type of `None` must be specified, e.g. `None::<&Path>`.
+    #[must_use]
+    pub fn compile_to_package(
+        self,
+        ctx: &mut Context,
+        target_dir: Option<impl AsRef<Path>>,
     ) -> Result<(Option<Package>, Vec<Error>), PrecompileError> {
         let name = self.config.name.clone();
         let config = CompilationStateConfig {
             keep_sources: true,
             ..CompilationStateConfig::typed_hir_and_mir()
         };
-        let state = CompilationState::compile(ctx, self, config)?;
+        let state = CompilationState::compile(ctx, target_dir, self, config)?;
         let Some((typed_hir, mir)) = state.typed_hir.zip(state.mir) else {
             return Ok((None, state.errors));
         };
@@ -275,38 +287,32 @@ pub fn compile_dependencies(
 
 pub fn compile_git_dependency(
     ctx: &mut Context,
-    target_parent_dir: impl AsRef<Path>,
+    target_dir: impl AsRef<Path>,
     git_url: &str,
     project_name: &str,
 ) -> Result<(Option<Package>, Vec<Error>), PrecompileError> {
     eprintln!("Compiling dependency '{project_name}'");
-    let target_dir_name = {
+    let output_dir_name = {
         let mut hasher = DefaultHasher::new();
         git_url.hash(&mut hasher);
         encode_base64(hasher.finish())
     };
-    let target_dir = target_parent_dir.as_ref().join(target_dir_name);
-    match std::fs::create_dir(&target_dir) {
-        Ok(()) => {}
-        // The Git may have already been cloned by a different dependency, which is fine.
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err.into()),
-    }
-    let Some(project) = read_git_project(target_dir, git_url, project_name)? else {
+    let output_dir = target_dir.as_ref().join(output_dir_name);
+    let Some(project) = read_git_project(output_dir, git_url, project_name)? else {
         return Err(PrecompileError::ProjectNotInGit {
             project_name: project_name.to_string(),
             git_url: git_url.to_string(),
         });
     };
-    project.compile(ctx)
+    project.compile_to_package(ctx, Some(target_dir))
 }
 
 pub fn read_git_project(
-    target_dir: impl AsRef<Path>,
+    output_dir: impl AsRef<Path>,
     git_url: &str,
     name: &str,
 ) -> io::Result<Option<Project>> {
-    match git2::Repository::clone(git_url, &target_dir) {
+    match git2::Repository::clone(git_url, &output_dir) {
         Ok(_repository) => {}
         // The Git may have already been cloned by a different dependency, which is fine.
         // This assumes that the repository is on the right commit and in a valid state,
@@ -320,7 +326,7 @@ pub fn read_git_project(
         }
     };
     let mut project = None;
-    for_each_project_in_folder(target_dir, |folder| -> io::Result<()> {
+    for_each_project_in_folder(output_dir, |folder| -> io::Result<()> {
         let config = read_config_in_folder(&folder)?;
         if config.name == name {
             let sources = read_sources_in_folder(&config.name, &folder)?;
