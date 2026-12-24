@@ -1,8 +1,8 @@
-use crate::{Mir, mir::*};
+use crate::{Mir, ffi::CValue, mir::*};
 
 pub mod value;
 
-use value::{CValue, Int, Value, ValueOrPtr};
+use value::{Dll, DllFunc, Int, Value, ValueOrPtr};
 
 const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
 
@@ -53,6 +53,23 @@ impl<'ir> Interpreter<'ir> {
             ValueOrPtr::Value(value) => value,
             _ => unreachable!(),
         }
+    }
+
+    fn get_string(&self, id: LocalId) -> String {
+        let Value::List {
+            ptr,
+            is_string: true,
+        } = self.get_local(id)
+        else {
+            unreachable!()
+        };
+        ptr.borrow()
+            .iter()
+            .map(|value| match value {
+                Value::Char(char) => char,
+                _ => unreachable!(),
+            })
+            .collect()
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
@@ -396,35 +413,128 @@ impl<'ir> Interpreter<'ir> {
                 let value = self.get_local(*value);
                 Value::CValue(self.value_to_c_value(value, *c_type)).into()
             }
-            Op::FromC {
-                value,
-                c_type: expected_c_type,
-            } => {
-                let Value::CValue(CValue { value, c_type }) = self.get_local(*value) else {
+            Op::FromC { value, c_type: _ } => {
+                let Value::CValue(c_value) = self.get_local(*value) else {
                     unreachable!()
                 };
-                debug_assert_eq!(c_type, expected_c_type);
-                match c_type.to_inne_type() {
-                    Type::Char => {
-                        // C characters fit in u8.
-                        Value::Char(char::from(u8::try_from(*value).unwrap()))
-                    }
-                    Type::Int => {
-                        if c_type.is_signed() {
-                            // Casting 'value as _' is necessary to interpret the sign of value
-                            // correctly. This is not the case for unsigned types, since C values
-                            // are stored as an unsigned type (u64).
-                            Value::Int(*value as _)
-                        } else {
-                            match Int::try_from(*value) {
-                                Ok(int) => Value::Int(int),
-                                Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
-                            }
+                match c_value {
+                    // C characters fit in u8.
+                    CValue::Char(c_char) => Value::Char(char::from(*c_char as u8)),
+                    CValue::Int(c_int) => Value::Int(*c_int as _),
+                    CValue::Uint(c_uint) => Value::Int(*c_uint as _),
+                    CValue::SizeT(c_usize) | CValue::UintPtrT(c_usize) => {
+                        match Int::try_from(*c_usize) {
+                            Ok(int) => Value::Int(int),
+                            Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
                         }
                     }
-                    _ => unreachable!(),
+                    CValue::Int32T(c_i32) => Value::Int(*c_i32 as _),
+                    CValue::Uint32T(c_u32) => Value::Int(*c_u32 as _),
+                    CValue::Int64T(c_i64) => Value::Int(*c_i64),
+                    CValue::Uint64T(c_u64) => match Int::try_from(*c_u64) {
+                        Ok(int) => Value::Int(int),
+                        Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
+                    },
+                    CValue::Void(()) => Value::Nothing,
                 }
                 .into()
+            }
+            // SAFETY: The safety is up to the end user's system.
+            //     Since the caller cannot change much about the safety, the function is not marked as unsafe.
+            Op::DllOpen { path } => unsafe {
+                use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+
+                let path = self.get_string(*path);
+                // TODO: also try without prefix and/or suffix?
+                // TODO: try with numbers following suffix if an absolute or relative path
+                //       is given instead of just a name (e.g. libraylib.so.6.2.0)?
+                let os_specific_path = {
+                    let mut path = path.clone();
+                    if !path.starts_with(DLL_PREFIX) {
+                        path.insert_str(0, DLL_PREFIX);
+                    }
+                    if !path.ends_with(DLL_SUFFIX) {
+                        path += DLL_SUFFIX;
+                    }
+                    path
+                };
+                let dll = libloading::Library::new(&os_specific_path).unwrap_or_else(|err| {
+                    // TODO: error handling (maybe even give a Result to the user)
+                    panic!("Failed to load DLL '{path}' (tried prefix '{DLL_PREFIX}' and suffix '{DLL_SUFFIX}'): {err}")
+                });
+                Value::Dll(value::new_ptr(Dll { path, inner: dll })).into()
+            },
+            Op::DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => {
+                let (
+                    Value::Dll(dll),
+                    Value::List {
+                        ptr: arg_types,
+                        is_string: false,
+                    },
+                    Value::CType(return_type),
+                ) = (
+                    self.get_local(*dll),
+                    self.get_local(*arg_types),
+                    self.get_local(*return_type),
+                )
+                else {
+                    unreachable!()
+                };
+                let name = self.get_string(*name);
+                let arg_types = arg_types.borrow();
+                let arg_types = arg_types.iter().map(|value| match value {
+                    // TODO: Inne-native panic or error
+                    Value::CType(CType::Void) => panic!("Cannot use 'void' as argument type"),
+                    Value::CType(c_type) => *c_type,
+                    _ => unreachable!(),
+                });
+                // SAFETY: The safety is up to the end user.
+                //     Since the caller cannot change much about the safety, the run_stmt function is not marked as unsafe.
+                unsafe {
+                    let dll_borrow = dll.borrow();
+                    let symbol: libloading::Symbol<*mut std::ffi::c_void> =
+                        dll_borrow.inner.get(&name).unwrap_or_else(|err| {
+                            panic!(
+                                "Failed to get symbol '{name}' from DLL '{}': {err}",
+                                dll_borrow.path
+                            )
+                        });
+                    Value::DllFunc(value::new_ptr(DllFunc::new(
+                        dll.clone(),
+                        symbol.try_as_raw_ptr().unwrap(),
+                        name,
+                        arg_types,
+                        *return_type,
+                    )))
+                    .into()
+                }
+            }
+            Op::DllCall { dll_func, arg_list } => {
+                let (
+                    Value::DllFunc(dll_func),
+                    Value::List {
+                        ptr: arg_list,
+                        is_string: false,
+                    },
+                ) = (self.get_local(*dll_func), self.get_local(*arg_list))
+                else {
+                    unreachable!();
+                };
+                let dll_func = dll_func.borrow();
+                let arg_list = arg_list.borrow();
+                let arg_list = arg_list.iter().map(|value| match value {
+                    Value::CValue(c_value) => c_value,
+                    _ => unreachable!(),
+                });
+                // SAFETY: The safety is up to the end user.
+                //     Since the caller cannot change much about the safety, the run_stmt function is not marked as unsafe.
+                let return_value = unsafe { dll_func.call(arg_list) };
+                Value::CValue(return_value).into()
             }
         };
         self.set_local(stmt.local_id, value_or_ptr);
@@ -510,7 +620,18 @@ impl<'ir> Interpreter<'ir> {
             Value::Int(int) => write!(f, "{}", int),
             Value::Bool(bool) => write!(f, "{}", bool),
             Value::Char(char) => write!(f, "{char}"),
-            Value::CValue(CValue { value, c_type }) => write!(f, "({c_type}){value}"),
+            Value::CValue(c_value) => write!(f, "{c_value}"),
+            Value::CType(c_type) => write!(f, "c_type:{c_type}"),
+            Value::Dll(ptr) => write!(f, "dll:{{ path: {:?} }}", ptr.borrow().path),
+            Value::DllFunc(ptr) => {
+                let dll_func = ptr.borrow();
+                write!(
+                    f,
+                    "dll_func:{{ dll_path: {:?}, name: {:?} }}",
+                    dll_func.dll().borrow().path,
+                    dll_func.name
+                )
+            }
             Value::List { ptr, is_string } => {
                 self.write_slice(f, &ptr.borrow(), *is_string, is_nested)
             }
@@ -630,10 +751,8 @@ impl<'ir> Interpreter<'ir> {
             Value::Int(int) => Value::Int(*int),
             Value::Bool(bool) => Value::Bool(*bool),
             Value::Char(char) => Value::Char(*char),
-            Value::CValue(CValue { value, c_type }) => Value::CValue(CValue {
-                value: *value,
-                c_type: *c_type,
-            }),
+            Value::CValue(c_value) => Value::CValue(c_value.clone()),
+            Value::CType(c_type) => Value::CType(*c_type),
             Value::List { ptr, is_string } => self.deepcopy_slice(&ptr.borrow(), *is_string),
             Value::Map(map) => Value::new_map(
                 (*map.borrow())
@@ -662,6 +781,8 @@ impl<'ir> Interpreter<'ir> {
                     }),
                 })
             }
+            Value::Dll(ptr) => Value::Dll(ptr.clone()),
+            Value::DllFunc(ptr) => Value::DllFunc(ptr.clone()),
         }
     }
 
@@ -679,27 +800,25 @@ impl<'ir> Interpreter<'ir> {
     }
 
     fn value_to_c_value(&self, value: &Value, c_type: CType) -> CValue {
-        let value = match value {
+        match value {
             &Value::Int(int) => {
-                let is_ok = match c_type {
-                    // Unsigned integers
-                    CType::Uint => std::ffi::c_uint::try_from(int).is_ok(),
-                    CType::Uint32T => u32::try_from(int).is_ok(),
-                    CType::Uint64T => u64::try_from(int).is_ok(),
-                    CType::SizeT => usize::try_from(int).is_ok(),
-
-                    // Signed integers
-                    CType::Int => std::ffi::c_int::try_from(int).is_ok(),
-                    CType::Int32T => i32::try_from(int).is_ok(),
-                    CType::Int64T => i64::try_from(int).is_ok(),
-
-                    _ => unreachable!(),
-                };
-                if !is_ok {
-                    // TODO: Inne-native panic instead of compiler crash
-                    panic!("The value '{int}' does not fit inside the C type size_t")
+                macro_rules! map_int {
+                    ($($variant:ident),*$(,)?) => {
+                        match c_type {
+                            $(CType::$variant => {
+                                let Ok(c_value) = TryFrom::try_from(int) else {
+                                    // TODO: Inne-native panic or error instead of compiler crash
+                                    panic!("The value '{int}' does not fit inside the C type size_t")
+                                };
+                                CValue::$variant(c_value)
+                            },)*
+                            // Rust warns about an 'unreachable else' if i64::try_from(i64) is used.
+                            CType::Int64T => CValue::Int64T(int),
+                            _ => unreachable!()
+                        }
+                    }
                 }
-                int as _
+                map_int!(Int, Uint, SizeT, UintPtrT, Int32T, Uint32T, Uint64T)
             }
             Value::Char(char) => {
                 debug_assert_eq!(c_type, CType::Char);
@@ -707,10 +826,9 @@ impl<'ir> Interpreter<'ir> {
                     // TODO: Inne-native panic instead of compiler crash
                     panic!("The given character '{char}' must be ASCII");
                 }
-                *char as _
+                CValue::Char(*char as _)
             }
             _ => unreachable!(),
-        };
-        CValue { value, c_type }
+        }
     }
 }

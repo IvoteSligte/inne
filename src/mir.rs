@@ -217,6 +217,19 @@ pub enum Op {
         value: LocalId,
         c_type: CType,
     },
+    DllOpen {
+        path: LocalId,
+    },
+    DllGetFunc {
+        dll: LocalId,
+        name: LocalId,
+        arg_types: LocalId,
+        return_type: LocalId,
+    },
+    DllCall {
+        dll_func: LocalId,
+        arg_list: LocalId,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -266,6 +279,7 @@ pub enum Constant {
         variant: Option<ConstantVariant>,
         fields: Vec<Self>,
     },
+    CType(CType),
 }
 
 #[derive(Debug, Clone)]
@@ -778,6 +792,7 @@ impl Constructor {
                     thir::Builtin::ProjectDir => Op::ProjectDir {
                         path: self.project_dir.clone(),
                     },
+                    thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(*c_type)),
                     thir::Builtin::ToC { value, c_type } => Op::ToC {
                         value: map(value),
                         c_type: *c_type,
@@ -785,6 +800,22 @@ impl Constructor {
                     thir::Builtin::FromC { value, c_type } => Op::FromC {
                         value: map(value),
                         c_type: *c_type,
+                    },
+                    thir::Builtin::DllOpen { path } => Op::DllOpen { path: map(path) },
+                    thir::Builtin::DllGetFunc {
+                        dll,
+                        name,
+                        arg_types,
+                        return_type,
+                    } => Op::DllGetFunc {
+                        dll: map(dll),
+                        name: map(name),
+                        arg_types: map(arg_types),
+                        return_type: map(return_type),
+                    },
+                    thir::Builtin::DllCall { dll_func, arg_list } => Op::DllCall {
+                        dll_func: map(dll_func),
+                        arg_list: map(arg_list),
                     },
                 };
                 builder.push_op(op, target)

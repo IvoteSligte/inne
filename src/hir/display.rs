@@ -39,6 +39,9 @@ impl std::fmt::Display for Display<&Type> {
             Type::Generic(id) => return write!(f, "#{id}"),
             Type::UnknownGeneric => "?",
             Type::CValue => "c_value",
+            Type::CType => "c_type",
+            Type::Dll => "dll",
+            Type::DllFunc => "dll_func",
         })
     }
 }
@@ -268,8 +271,25 @@ impl std::fmt::Display for Expr {
                 Builtin::Push { list, value } => write_call(f, "Push", [&**list, &**value]),
                 Builtin::RemoveAt { list, index } => write_call(f, "RemoveAt", [&**list, &**index]),
                 Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
+                Builtin::CType(c_type) => write!(f, "c_type:{c_type}"),
                 Builtin::ToC { value, c_type } => write!(f, "ToC({}, {c_type})", value.0),
                 Builtin::FromC { value, c_type } => write!(f, "FromC({}, {c_type})", value.0),
+                Builtin::DllOpen { path } => write!(f, "OpenDll({})", path.0),
+                Builtin::DllGetFunc {
+                    dll,
+                    name,
+                    arg_types,
+                    return_type,
+                } => {
+                    write!(
+                        f,
+                        "DllGetFunc({}, {}, {}, {})",
+                        dll.0, name.0, arg_types.0, return_type.0
+                    )
+                }
+                Builtin::DllCall { dll_func, arg_list } => {
+                    write!(f, "DllCall({}, {})", dll_func.0, arg_list.0)
+                }
             },
             Expr::Unknown => f.write_str("<unknown>"),
         }

@@ -14,6 +14,8 @@ indentify = { workspace = true }
 toml_edit = "0.25.21"
 git2 = { version = "0.21.0", features = ["https"] }
 thiserror = "2.0.21"
+libloading = "0.9.1"
+libffi = "5.3.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

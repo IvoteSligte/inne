@@ -44,7 +44,7 @@ impl FuncId {
     pub const UNKNOWN: Self = Self(usize::MAX);
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Hir {
     // funcs and types are ordered by their IDs (VarId, FuncId, TypeId)
     pub funcs: Vec<Func>,
@@ -54,7 +54,7 @@ pub struct Hir {
     pub main_func_id: FuncId,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Stmt {
     VarDef(VarDef),
     Expr(SpannedExpr),
@@ -71,7 +71,7 @@ pub enum Stmt {
 
 pub type Block = Vec<Stmt>;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Func {
     pub id: FuncId,
     pub source_id: SourceId,
@@ -83,20 +83,20 @@ pub struct Func {
     pub body: FuncBody,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum FuncBody {
     Normal(Block),
     Compiled(mir::Func),
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Param {
     pub var_id: VarId,
     pub name: Name,
     pub r#type: Spanned<Type>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Global {
     pub id: GlobalId,
     pub source_id: SourceId,
@@ -106,7 +106,7 @@ pub struct Global {
     pub r#type: Type,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum GlobalValue {
     Normal(Spanned<Expr>),
     /// Compiled globals have their values set in the %init function,
@@ -151,7 +151,7 @@ impl Func {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct FuncSignature<'hir> {
     pub name: Name,
     pub generics: &'hir [Name],
@@ -217,8 +217,14 @@ pub enum Type {
     Generic(GenericId),
     /// Value of a generic that is not used by an enum variant.
     UnknownGeneric,
-    /// C-compatible data.
+    /// C-compatible values.
     CValue,
+    /// C-compatible types.
+    CType,
+    /// A Dynamically Linked Library.
+    Dll,
+    /// A function from a Dynamically Linked Library.
+    DllFunc,
 }
 
 impl Type {
@@ -259,7 +265,8 @@ impl Type {
         use Type::*;
 
         match self {
-            Nothing | Int | Bool | Char | Range | UnknownGeneric | CValue => self.clone(),
+            Nothing | Int | Bool | Char | Range | UnknownGeneric | CValue | CType | Dll
+            | DllFunc => self.clone(),
             Ref(value) => Ref(Box::new(value.with_generics(generics))),
             List(element) => List(Box::new(element.with_generics(generics))),
             Map { key, value } => Map {
@@ -278,14 +285,14 @@ impl Type {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct VarDef {
     pub id: VarId,
     pub name: Name,
     pub value: SpannedExpr,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     Binary(Binary),
     Unary(Unary),
@@ -325,27 +332,27 @@ impl Expr {
 
 pub type SpannedExpr = Spanned<Expr>;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Binary {
     pub op: Spanned<BinaryOp>,
     pub left: Box<SpannedExpr>,
     pub right: Box<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Unary {
     pub op: Spanned<UnaryOp>,
     pub expr: Box<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Call {
     pub name: Name,
     pub func_id: FuncId,
     pub args: Vec<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Builtin {
     Print {
         args: Vec<SpannedExpr>,
@@ -373,32 +380,46 @@ pub enum Builtin {
         value: Box<SpannedExpr>,
         c_type: CType,
     },
+    CType(CType),
+    DllOpen {
+        path: Box<SpannedExpr>,
+    },
+    DllGetFunc {
+        dll: Box<SpannedExpr>,
+        name: Box<SpannedExpr>,
+        arg_types: Box<SpannedExpr>,
+        return_type: Box<SpannedExpr>,
+    },
+    DllCall {
+        dll_func: Box<SpannedExpr>,
+        arg_list: Box<SpannedExpr>,
+    },
     // Globals
     ProjectDir,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct EmptyList {
     pub element_type: Spanned<Type>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct List {
     pub elements: Vec<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct EmptyMap {
     pub key_type: Spanned<Type>,
     pub value_type: Spanned<Type>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Map {
     pub pairs: Vec<Pair>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct TypeLiteral {
     pub type_id: TypeId,
     pub name: Name,
@@ -407,13 +428,13 @@ pub struct TypeLiteral {
     pub fields: Vec<FieldLiteral>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct FieldLiteral {
     pub name: Name,
     pub value: SpannedExpr,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct VariantLiteral {
     /// Index of the variant within the type definition.
     pub index: usize,
@@ -421,19 +442,19 @@ pub struct VariantLiteral {
     pub payload: Option<Box<SpannedExpr>>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Pair {
     pub key: SpannedExpr,
     pub value: SpannedExpr,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Index {
     pub expr: Box<SpannedExpr>,
     pub index: Box<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Member {
     /// Set in Typed-HIR stage.
     pub type_id: TypeId,
@@ -444,26 +465,26 @@ pub struct Member {
     pub member: Name,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Range {
     pub start: Box<SpannedExpr>,
     pub end: Box<SpannedExpr>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct FormatString {
     pub segments: Vec<(Spanned<StringSegment>, SpannedExpr)>,
     pub end_text: Spanned<StringSegment>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Assign {
     pub op: Spanned<AssignOp>,
     pub target: SpannedExpr,
     pub value: SpannedExpr,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct If {
     /// Conditions and associated blocks to be evaluated in order.
     /// Originally an if-else chain.
@@ -471,25 +492,25 @@ pub struct If {
     pub r#else: Option<Block>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Choice {
     pub cond: SpannedExpr,
     pub then: Block,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Match {
     pub expr: SpannedExpr,
     pub arms: Vec<MatchArm>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
     pub body: Block,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Pattern {
     Variant {
         variant_index: usize,
@@ -498,7 +519,7 @@ pub enum Pattern {
     },
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct For {
     /// ID of the for-loop iteration variable.
     pub var_id: VarId,
@@ -507,13 +528,13 @@ pub struct For {
     pub body: Block,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct While {
     pub cond: SpannedExpr,
     pub body: Block,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Loop {
     pub body: Block,
 }
@@ -891,65 +912,66 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         for stmt in self.modules[index].stmts {
-            if let ast::Stmt::TypeDef(ast::TypeDef {
+            let ast::Stmt::TypeDef(ast::TypeDef {
                 name,
                 generics,
                 fields,
                 variants,
             }) = stmt
-            {
-                for (i, field) in fields.iter().enumerate() {
-                    for other_field in &fields[i + 1..] {
-                        if field.name.0 == other_field.name.0 {
-                            self.errors.add(
-                                "This field name was already used. Fields must have unique names.",
-                                other_field.name.1,
-                            );
+            else {
+                continue;
+            };
+            for (i, field) in fields.iter().enumerate() {
+                for other_field in &fields[i + 1..] {
+                    if field.name.0 == other_field.name.0 {
+                        self.errors.add(
+                            "This field name was already used. Fields must have unique names.",
+                            other_field.name.1,
+                        );
+                        break;
+                    }
+                }
+            }
+            let (type_id, registered_span, _) = self.type_map[&name.0];
+            let (fields, variants) = self.with_generics(generics, |_self| {
+                let fields = fields
+                    .iter()
+                    .map(|field| Field {
+                        name: field.name,
+                        r#type: _self.map_type(&field.r#type),
+                    })
+                    .collect();
+                for (i, variant) in variants.iter().enumerate() {
+                    for other_variant in &variants[i + 1..] {
+                        if variant.name.0 == other_variant.name.0 {
+                            _self.errors.add("This variant name was already used. Variants must have unique names.", other_variant.name.1);
                             break;
                         }
                     }
                 }
-                let (type_id, registered_span, _) = self.type_map[&name.0];
-                let (fields, variants) = self.with_generics(generics, |_self| {
-                    let fields = fields
-                        .iter()
-                        .map(|field| Field {
-                            name: field.name,
-                            r#type: _self.map_type(&field.r#type),
-                        })
-                        .collect();
-                    for (i, variant) in variants.iter().enumerate() {
-                        for other_variant in &variants[i + 1..] {
-                            if variant.name.0 == other_variant.name.0 {
-                                _self.errors.add("This variant name was already used. Variants must have unique names.", other_variant.name.1);
-                                break;
-                            }
-                        }
-                    }
-                    let variants = variants
-                        .iter()
-                        .map(|variant| Variant {
-                            name: variant.name,
-                            payload: variant
-                                .payload
-                                .as_ref()
-                                .map(|payload| _self.map_type(payload)),
-                        })
-                        .collect();
-                    (fields, variants)
+                let variants = variants
+                    .iter()
+                    .map(|variant| Variant {
+                        name: variant.name,
+                        payload: variant
+                            .payload
+                            .as_ref()
+                            .map(|payload| _self.map_type(payload)),
+                    })
+                    .collect();
+                (fields, variants)
+            });
+            // Only add the first registered type when there are multiple.
+            if name.1 == registered_span {
+                debug_assert_eq!(self.types.len(), type_id.get());
+                self.types.push(TypeDef {
+                    id: type_id,
+                    source_id: self.source_id,
+                    name: *name,
+                    generics: generics.clone(),
+                    fields,
+                    variants,
                 });
-                // Only add the first registered type when there are multiple.
-                if name.1 == registered_span {
-                    debug_assert_eq!(self.types.len(), type_id.get());
-                    self.types.push(TypeDef {
-                        id: type_id,
-                        source_id: self.source_id,
-                        name: *name,
-                        generics: generics.clone(),
-                        fields,
-                        variants,
-                    });
-                }
             }
         }
         self.swap_with_module(index);
@@ -1262,111 +1284,155 @@ impl<'ast> Constructor<'ast> {
                 expr: Box::new(self.map_expr(expr)),
             }),
             ast::Expr::Call(ast::Call { name, args }) => {
-                let args = args
+                let mut args = args
                     .iter()
                     .map(|elem| self.map_expr(elem))
                     .collect::<Vec<_>>();
-                let mut args = args.into_iter();
-                macro_rules! next_arg {
-                    ($error_message:expr) => {{
-                        args.next().unwrap_or_else(|| {
-                            self.errors.add($error_message, *span);
-                            unknown()
-                        })
-                    }};
-                }
                 name.0.with(|name_str| {
+                    macro_rules! check_arg_count {
+                        ($num_params:expr, $message_too_few:literal, $message_too_many:literal$(, $format_arg:expr)*) => {
+                            if args.len() < $num_params {
+                                self.errors.add(
+                                    format!($message_too_few, $($format_arg),*),
+                                    name.1,
+                                );
+                                args.extend((0..($num_params - args.len())).map(|_| unknown()));
+                            }
+                            if args.len() > $num_params {
+                                self.errors.add(
+                                    format!($message_too_many, $($format_arg),*),
+                                    name.1,
+                                );
+                                args.truncate($num_params);
+                            }
+                        };
+                    }
+                    macro_rules! get_args {
+                        ($($name:ident),*$(,)?) => {
+                            let mut arg_iter = args.into_iter();
+                            $(let $name = Box::new(arg_iter.next().unwrap());)*
+                            debug_assert!(
+                                arg_iter.len() == 0,
+                                "The parameter count is probably not configured correctly",
+                            );
+                        }
+                    }
                     match self.func_map.get(&name.0) {
                         Some((func_id, _, num_params)) => {
                             self.cycle_checker.link_to(DefId::Func(*func_id));
-                            let mut args = args.collect::<Vec<_>>();
-                            if args.len() < *num_params {
-                                self.errors.add(
-                                    format!(
-                                        "The function '{}' takes {} parameters, but found only {}",
-                                        name_str,
-                                        num_params,
-                                        args.len()
-                                    ),
-                                    name.1,
-                                );
-                                args.extend((0..(*num_params - args.len())).map(|_| unknown()));
-                            }
-                            if args.len() > *num_params {
-                                self.errors.add(
-                                    format!(
-                                        "The function '{}' only takes {} parameters, but found {}",
-                                        name_str,
-                                        num_params,
-                                        args.len()
-                                    ),
-                                    name.1,
-                                );
-                                args.truncate(*num_params);
-                            }
+                            check_arg_count!(
+                                *num_params,
+                                "The function '{}' takes {} parameters, but found only {}",
+                                "The function '{}' only takes {} parameters, but found {}",
+                                name_str, num_params, args.len()
+                            );
                             Expr::Call(Call {
                                 name: *name,
                                 func_id: *func_id,
                                 args,
                             })
                         }
-                        None if name_str == "print" => Expr::Builtin(Builtin::Print {
-                            args: args.collect(),
-                        }),
+                        None if name_str == "print" => Expr::Builtin(Builtin::Print { args }),
                         None if name_str == "len" => {
-                            let collection =
-                                next_arg!("'len' takes one argument, either a list or a map");
-                            if let Some(second_arg) = args.next() {
-                                self.errors
-                                    .add("'len' only takes one argument", second_arg.1);
-                            }
+                            check_arg_count!(
+                                1,
+                                "'len' takes one argument, either a list or a map",
+                                "'len' only takes one argument"
+                            );
+                            get_args!(collection);
                             Expr::Builtin(Builtin::Len {
-                                collection: Box::new(collection),
+                                collection,
                             })
                         }
                         None if name_str == "contains" => {
-                            let mut next = || {
-                                next_arg!(
-                                    "'contains' takes two arguments, a list or map, and a value"
-                                )
-                            };
+                            check_arg_count!(
+                                2,
+                                "'contains' takes two arguments, a list or map, and a value",
+                                "'contains' only takes two arguments, a list or map, and a value"
+                            );
                             Expr::Builtin(Builtin::Contains {
-                                collection: Box::new(next()),
-                                key: Box::new(next()),
+                                collection: Box::new(args.remove(0)),
+                                key: Box::new(args.remove(0)),
                             })
                         }
                         None if name_str == "push" => {
-                            let mut next =
-                                || next_arg!("'push' takes two arguments: a list and a value");
-                            let list = Box::new(next());
-                            let value = Box::new(next());
+                            check_arg_count!(
+                                2,
+                                "'push' takes two arguments: a list and a value",
+                                "'push' only takes two arguments: a list and a value"
+                            );
+                            get_args!(list, value);
                             Expr::Builtin(Builtin::Push { list, value })
                         }
                         None if name_str == "remove_at" => {
-                            let mut next = || {
-                                next_arg!("'remove_at' takes two arguments: a list and an index")
-                            };
-                            let list = Box::new(next());
-                            let index = Box::new(next());
+                            check_arg_count!(
+                                2,
+                                "'remove_at' takes two arguments: a list and an index",
+                                "'remove_at' only takes two arguments: a list and an index"
+                            );
+                            get_args!(list, index);
                             Expr::Builtin(Builtin::RemoveAt { list, index })
                         }
+                        None if name_str == "dll_open" => {
+                            check_arg_count!(
+                                1,
+                                "'dll_open' takes one argument: a 'string' path to the DLL file to open",
+                                "'dll_open' only takes one argument: a 'string' path to the DLL file to open"
+                            );
+                            get_args!(path);
+                            Expr::Builtin(Builtin::DllOpen { path })
+                        }
+                        None if name_str == "dll_get_func" => {
+                            check_arg_count!(
+                                4,
+                                "'dll_get_func' takes 4 arguments",
+                                "'dll_get_func' only takes arguments"
+                            );
+                            get_args!(dll, name, arg_types, return_type);
+                            Expr::Builtin(Builtin::DllGetFunc {
+                                dll,
+                                name,
+                                arg_types,
+                                return_type,
+                            })
+                        }
+                        None if name_str == "dll_call" => {
+                            check_arg_count!(
+                                2,
+                                "'dll_call' takes two arguments: a 'dll_func' and a C-value argument list",
+                                "'dll_call' only takes two arguments: a 'dll_func' and a C-value argument list"
+                            );
+                            get_args!(dll_func, arg_list);
+                            Expr::Builtin(Builtin::DllCall {
+                                dll_func,
+                                arg_list,
+                            })
+                        }
                         None if let Some(c_type_str) = name_str.strip_prefix("to_c_") => {
+                            check_arg_count!(
+                                1,
+                                "'to_c_*' functions take one argument",
+                                "'to_c_*' functions only take one argument"
+                            );
+                            get_args!(value);
                             match self.parse_c_type((c_type_str, name.1)) {
                                 Some(c_type) => Expr::Builtin(Builtin::ToC {
-                                    value: Box::new(next_arg!(
-                                        "'to_c_*' functions take exactly one argument"
-                                    )),
+                                    value,
                                     c_type,
                                 }),
                                 None => Expr::Unknown,
                             }
                         }
                         None if let Some(c_type_str) = name_str.strip_prefix("from_c_") => {
+                            check_arg_count!(
+                                1,
+                                "'from_c_*' functions take one argument",
+                                "'from_c_*' functions only take one argument"
+                            );
+                            get_args!(value);
                             match self.parse_c_type((c_type_str, name.1)) {
                                 Some(c_type) => Expr::Builtin(Builtin::FromC {
-                                    value: Box::new(next_arg!(
-                                        "'from_c_*' functions take exactly one argument"
-                                    )),
+                                    value,
                                     c_type,
                                 }),
                                 None => Expr::Unknown,
@@ -1380,7 +1446,7 @@ impl<'ast> Constructor<'ast> {
                             Expr::Call(Call {
                                 name: *name,
                                 func_id: FuncId::UNKNOWN,
-                                args: args.collect(),
+                                args,
                             })
                         }
                     }
@@ -1413,11 +1479,16 @@ impl<'ast> Constructor<'ast> {
                 variant,
                 fields,
             }) => {
-                let payload = variant.as_ref().and_then(|variant| {
-                    variant
+                let mut variant = variant.as_ref().map(|variant| {
+                    let payload = variant
                         .payload
                         .as_ref()
-                        .map(|payload| Box::new(self.map_expr(payload)))
+                        .map(|payload| Box::new(self.map_expr(payload)));
+                    VariantLiteral {
+                        index: usize::MAX,
+                        name: variant.name,
+                        payload,
+                    }
                 });
                 let mut fields = fields
                     .iter()
@@ -1438,16 +1509,16 @@ impl<'ast> Constructor<'ast> {
                         }
                     }
                 }
-                let (type_id, variant_index) = match self.type_map.get(&name.0) {
+                match self.type_map.get(&name.0) {
                     Some(&(type_id, type_span, _)) => {
                         let type_def = &self.types[type_id.get()];
-                        let variant_index = variant.as_ref().map(|variant| {
+                        if let Some(variant) = &mut variant {
                             match type_def
                                 .variants
                                 .iter()
                                 .position(|variant_def| variant_def.name.0 == variant.name.0)
                             {
-                                Some(index) => index,
+                                Some(index) => variant.index = index,
                                 None => {
                                     self.errors.add_with_context(
                                         format!(
@@ -1458,10 +1529,9 @@ impl<'ast> Constructor<'ast> {
                                         "Type defined here:",
                                         type_span,
                                     );
-                                    usize::MAX
                                 }
                             }
-                        });
+                        }
                         for field_def in &type_def.fields {
                             if !fields
                                 .iter()
@@ -1493,26 +1563,59 @@ impl<'ast> Constructor<'ast> {
                                 }
                             }
                         });
-                        (type_id, variant_index)
+                        Expr::TypeLiteral(TypeLiteral {
+                            type_id,
+                            name: *name,
+                            variant,
+                            fields,
+                        })
+                    }
+                    None if name.0 == "c_type" => {
+                        if !fields.is_empty() {
+                            self.errors.add("'c_type' has no fields", name.1);
+                        }
+                        variant
+                            .map(|variant| {
+                                variant.name.0.with(|variant_name_str| {
+                                    match CType::try_from(variant_name_str) {
+                                        Ok(c_type) => Expr::Builtin(Builtin::CType(c_type)),
+                                        Err(()) => {
+                                            self.errors.add(
+                                                format!(
+                                                    "'{variant_name_str}' is not a 'c_type' variant"
+                                                ),
+                                                variant.name.1,
+                                            );
+                                            Expr::Unknown
+                                        }
+                                    }
+                                })
+                            })
+                            .unwrap_or(Expr::Unknown)
+                    }
+                    None if name.0 == "dll" || name.0 == "dll_type" => {
+                        if !fields.is_empty() {
+                            self.errors
+                                .add(format!("'{}' has no fields", name.0), name.1);
+                        }
+                        if !variant.is_none() {
+                            self.errors
+                                .add(format!("'{}' has no variants", name.0), name.1);
+                        }
+                        Expr::Unknown
                     }
                     None => {
                         // TODO: add similar type/generic/function names as contexts
                         self.errors
                             .add(format!("Unknown type '{}'", name.0), name.1);
-                        (TypeId::UNKNOWN, None)
+                        Expr::TypeLiteral(TypeLiteral {
+                            type_id: TypeId::UNKNOWN,
+                            name: *name,
+                            variant,
+                            fields,
+                        })
                     }
-                };
-                let variant = variant_index.map(|variant_index| VariantLiteral {
-                    index: variant_index,
-                    name: variant.as_ref().unwrap().name,
-                    payload,
-                });
-                Expr::TypeLiteral(TypeLiteral {
-                    type_id,
-                    name: *name,
-                    variant,
-                    fields,
-                })
+                }
             }
             ast::Expr::Index(ast::Index { expr, index }) => Expr::Index(Index {
                 expr: Box::new(self.map_expr(expr)),
@@ -1571,8 +1674,12 @@ impl<'ast> Constructor<'ast> {
     #[must_use]
     fn map_type(&mut self, (r#type, span): &'ast ast::SpannedType) -> Spanned<Type> {
         let ast::Type { name, generics } = r#type;
-        if (name.0 == "int" || name.0 == "bool" || name.0 == "char" || name.0 == "string")
-            && !generics.is_empty()
+        if name.0.with(|name_str| {
+            matches!(
+                name_str,
+                "int" | "bool" | "char" | "string" | "c_value" | "c_type" | "dll" | "dll_func"
+            )
+        }) && !generics.is_empty()
         {
             self.errors
                 .add(format!("'{}' takes no generic arguments", name.0), *span);
@@ -1597,6 +1704,7 @@ impl<'ast> Constructor<'ast> {
             s if s == "bool" => Type::Bool,
             s if s == "char" => Type::Char,
             s if s == "c_value" => Type::CValue,
+            s if s == "c_type" => Type::CType,
             s if s == "string" => Type::string(),
             s if s == "list" => {
                 let element = generics.into_iter().next().unwrap_or(Type::UNKNOWN);
@@ -2014,7 +2122,15 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             Builtin::RemoveAt { list, index } => on_expr!(*list, *index),
             Builtin::ToC { value, c_type: _ } => on_expr!(*value),
             Builtin::FromC { value, c_type: _ } => on_expr!(*value),
-            Builtin::ProjectDir => {}
+            Builtin::CType(_) | Builtin::ProjectDir => {}
+            Builtin::DllOpen { path } => on_expr!(*path),
+            Builtin::DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => on_expr!(*dll, *name, *arg_types, *return_type),
+            Builtin::DllCall { dll_func, arg_list } => on_expr!(*dll_func, *arg_list),
         },
     }
 }

@@ -1,7 +1,9 @@
 use crate::hir;
 
+use libffi::middle as libffi;
+
 macro_rules! def_c_type {
-    { $($name:ident = $string:literal),*$(,)? } => {
+    { $($name:ident: $type:ty = $string:literal),*$(,)? } => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum CType {
             $($name),*
@@ -25,18 +27,41 @@ macro_rules! def_c_type {
                 }
             }
         }
+
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum CValue {
+            $($name($type)),*
+        }
+
+        impl CValue {
+            pub fn to_libffi_arg(&self) -> libffi::Arg<'_> {
+                match self {
+                    $(Self::$name(value) => libffi::Arg::new(value)),*
+                }
+            }
+        }
+
+        impl std::fmt::Display for CValue {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    $(Self::$name(value) => write!(f, "({}){:?}", $string, value)),*
+                }
+            }
+        }
     }
 }
 
 def_c_type! {
-    Char = "char",
-    Int = "int",
-    Uint = "uint",
-    SizeT = "size_t",
-    Int32T = "int32_t",
-    Uint32T = "uint32_t",
-    Int64T = "int64_t",
-    Uint64T = "uint64_t",
+    Char: std::ffi::c_char = "char",
+    Int: std::ffi::c_int = "int",
+    Uint: std::ffi::c_uint = "uint",
+    SizeT: usize = "size_t",
+    UintPtrT: usize = "uintptr_t",
+    Int32T: i32 = "int32_t",
+    Uint32T: u32 = "uint32_t",
+    Int64T: i64 = "int64_t",
+    Uint64T: u64 = "uint64_t",
+    Void: () = "void",
 }
 
 impl CType {
@@ -49,7 +74,24 @@ impl CType {
             | CType::Int32T
             | CType::Uint32T
             | CType::Int64T
-            | CType::Uint64T => hir::Type::Int,
+            | CType::Uint64T
+            | CType::UintPtrT => hir::Type::Int,
+            CType::Void => hir::Type::Nothing,
+        }
+    }
+
+    pub fn to_libffi_type(self) -> libffi::Type {
+        match self {
+            CType::Char => libffi::Type::c_schar(),
+            CType::Int => libffi::Type::c_int(),
+            CType::Uint => libffi::Type::c_uint(),
+            CType::SizeT => libffi::Type::usize(),
+            CType::UintPtrT => libffi::Type::pointer(),
+            CType::Int32T => libffi::Type::i32(),
+            CType::Uint32T => libffi::Type::u32(),
+            CType::Int64T => libffi::Type::i64(),
+            CType::Uint64T => libffi::Type::u64(),
+            CType::Void => libffi::Type::void(),
         }
     }
 

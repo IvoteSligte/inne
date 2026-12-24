@@ -1084,11 +1084,12 @@ impl<'hir> TypeChecker<'hir> {
                 }
             }
             Builtin::ProjectDir => Type::string(),
+            Builtin::CType(_) => Type::CType,
             Builtin::ToC { value, c_type } => {
                 let value_span = value.1;
                 let value = self.check_expr(value, Owned);
                 let expected = c_type.to_inne_type();
-                if value != expected {
+                if not_equal(&value, &expected) {
                     self.errors.add(
                         format!(
                             "Expected type '{}', but found '{}'",
@@ -1103,13 +1104,105 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::FromC { value, c_type } => {
                 let value_span = value.1;
                 let value = self.check_expr(value, Owned);
-                if value != Type::CValue {
+                if not_equal(&value, &Type::CValue) {
                     self.errors.add(
                         format!("Expected 'c_value', but found '{}'", self.display(&value)),
                         value_span,
                     );
                 }
                 c_type.to_inne_type()
+            }
+            Builtin::DllOpen { path } => {
+                let path_span = path.1;
+                let path = self.check_expr(path, Owned);
+                if not_equal(&path, &Type::string()) {
+                    self.errors.add(
+                        format!(
+                            "'dll_open' takes a string path, but found '{}'",
+                            self.display(&path)
+                        ),
+                        path_span,
+                    );
+                }
+                Type::Dll
+            }
+            Builtin::DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => {
+                let dll_span = dll.1;
+                let name_span = name.1;
+                let arg_types_span = arg_types.1;
+                let return_type_span = return_type.1;
+                let dll = self.check_expr(dll, Owned);
+                let name = self.check_expr(name, Owned);
+                let arg_types = self.check_expr(arg_types, Owned);
+                let return_type = self.check_expr(return_type, Owned);
+                if not_equal(&dll, &Type::Dll) {
+                    self.errors.add(
+                        format!(
+                            "'dll_get_function' takes a 'dll' as first argument, but found '{}'",
+                            self.display(&dll),
+                        ),
+                        dll_span,
+                    );
+                }
+                if not_equal(&name, &Type::string()) {
+                    self.errors.add(
+                        format!(
+                            "'dll_get_function' takes a 'string' function name as second argument, but found '{}'",
+                            self.display(&name),
+                        ),
+                        name_span,
+                    );
+                }
+                if not_equal(&arg_types, &Type::List(Box::new(Type::CType))) {
+                    self.errors.add(
+                        format!(
+                            "'dll_get_function' takes a list of 'c_type's as third argument, but found '{}',",
+                            self.display(&arg_types),
+                        ),
+                        arg_types_span,
+                    );
+                }
+                if not_equal(&return_type, &Type::CType) {
+                    self.errors.add(
+                        format!(
+                            "'dll_get_function' takes a 'c_type's as fourth argument, but found '{}',",
+                            self.display(&return_type),
+                        ),
+                        return_type_span,
+                    );
+                }
+                Type::DllFunc
+            }
+            Builtin::DllCall { dll_func, arg_list } => {
+                // TODO: change Owned to Immediate where applicable here and above
+                let dll_func_span = dll_func.1;
+                let arg_list_span = arg_list.1;
+                let dll_func = self.check_expr(dll_func, Owned);
+                let arg_list = self.check_expr(arg_list, Owned);
+                if not_equal(&dll_func, &Type::DllFunc) {
+                    self.errors.add(
+                        format!(
+                            "'dll_call' takes a 'dll_func' as first argument, but found '{}'",
+                            self.display(&dll_func)
+                        ),
+                        dll_func_span,
+                    );
+                }
+                if not_equal(&arg_list, &Type::List(Box::new(Type::CValue))) {
+                    self.errors.add(
+                        format!(
+                            "'dll_call' takes a list of 'c_value's as second argument, but found '{}'",
+                            self.display(&arg_list),
+                        ),
+                        arg_list_span,
+                    );
+                }
+                Type::CValue
             }
         }
     }

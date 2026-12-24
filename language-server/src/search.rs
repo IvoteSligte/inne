@@ -45,7 +45,10 @@ pub enum Id {
     Char,
     String,
     UnknownGeneric,
-    CData,
+    CValue,
+    CType,
+    Dll,
+    DllFunc,
     Ref,
     /// Used for variants and members, since those symbols are only resolved during type checking.
     Unresolved,
@@ -133,7 +136,8 @@ pub fn type_find((r#type, span): &Spanned<Type>, f: &mut impl FnMut(Span, Id, bo
         Type::Bool => f(span, Id::Bool, false),
         Type::Char => f(span, Id::Char, false),
         Type::UnknownGeneric => f(span, Id::UnknownGeneric, false),
-        Type::CValue => f(span, Id::CData, false),
+        Type::CValue => f(span, Id::CValue, false),
+        Type::CType => f(span, Id::CType, false),
         Type::Ref(_) => {
             let span = Span::new(span.start, span.start + 3, span.source_id);
             f(span, Id::Ref, false);
@@ -153,6 +157,8 @@ pub fn type_find((r#type, span): &Spanned<Type>, f: &mut impl FnMut(Span, Id, bo
             // The spans of generics cannot be determined.
         }
         Type::Generic(generic_id) => f(span, Id::Generic(generic_id.get()), false),
+        Type::Dll => f(span, Id::Dll, false),
+        Type::DllFunc => f(span, Id::DllFunc, false),
     }
 }
 
@@ -335,9 +341,25 @@ pub fn expr_find_inner(
                 expr_find!(list);
                 expr_find!(index)
             }
-            Builtin::ProjectDir => {}
+            Builtin::ProjectDir | Builtin::CType(_) => {}
             Builtin::ToC { value, c_type: _ } => expr_find!(value),
             Builtin::FromC { value, c_type: _ } => expr_find!(value),
+            Builtin::DllOpen { path } => expr_find!(path),
+            Builtin::DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => {
+                expr_find!(dll);
+                expr_find!(name);
+                expr_find!(arg_types);
+                expr_find!(return_type)
+            }
+            Builtin::DllCall { dll_func, arg_list } => {
+                expr_find!(dll_func);
+                expr_find!(arg_list)
+            }
         },
         Expr::Unknown => {}
     }

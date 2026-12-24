@@ -68,6 +68,7 @@ impl std::fmt::Display for Constant {
                 }
                 f.write_str("}")
             }
+            Constant::CType(c_type) => write!(f, "c_type:{c_type}"),
         }
     }
 }
@@ -244,6 +245,17 @@ impl std::fmt::Display for Stmt {
             ProjectDir { path } => write!(f, "ProjectDir({path:?})"),
             ToC { value, c_type } => write!(f, "ToC(_{value}, {c_type})"),
             FromC { value, c_type } => write!(f, "FromC(_{value}, {c_type})"),
+            DllOpen { path } => write!(f, "OpenDll(_{path})"),
+            DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => write!(
+                f,
+                "DllGetFunction(_{dll}, _{name}, _{arg_types}, _{return_type})"
+            ),
+            DllCall { dll_func, arg_list } => write!(f, "DllCall(_{dll_func}, _{arg_list})"),
         }
     }
 }

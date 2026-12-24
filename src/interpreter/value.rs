@@ -1,6 +1,8 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-use crate::hir::TypeId;
+use libffi::middle as libffi;
+
+use crate::{ffi::CValue, hir::TypeId};
 
 pub use crate::mir::{CType, Constant, ConstantVariant, Int};
 
@@ -17,13 +19,16 @@ pub enum Value {
     Range { start: Int, end: Int },
     Type(Ptr<Type>),
     CValue(CValue),
+    CType(CType),
+    Dll(Ptr<Dll>),
+    DllFunc(Ptr<DllFunc>),
 }
 
 impl Value {
     pub fn new_list(elements: impl IntoIterator<Item = Value>, is_string: bool) -> Self {
         let elements = elements.into_iter().collect::<List>();
         Self::List {
-            ptr: create_pointer(elements),
+            ptr: new_ptr(elements),
             is_string,
         }
     }
@@ -34,11 +39,11 @@ impl Value {
     }
 
     pub fn new_map(pairs: impl IntoIterator<Item = (Value, Value)>) -> Self {
-        Self::Map(create_pointer(pairs.into_iter().collect()))
+        Self::Map(new_ptr(pairs.into_iter().collect()))
     }
 
     pub fn new_type(r#type: Type) -> Self {
-        Self::Type(create_pointer(r#type))
+        Self::Type(new_ptr(r#type))
     }
 }
 
@@ -71,6 +76,7 @@ impl From<Constant> for Value {
                     payload: payload.map(|payload| Self::from(*payload)),
                 }),
             }),
+            Constant::CType(c_type) => Self::CType(c_type),
         }
     }
 }
@@ -164,12 +170,120 @@ impl Ord for MapIter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CValue {
-    pub value: u64,
-    pub c_type: CType,
+#[derive(Debug)]
+pub struct Dll {
+    pub path: String,
+    pub inner: libloading::Library,
 }
 
-pub fn create_pointer<T>(value: T) -> Ptr<T> {
+impl PartialEq for Dll {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for Dll {}
+
+impl PartialOrd for Dll {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Dll {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.path.cmp(&other.path)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DllFunc {
+    /// Ensures that the DLL is kept alive while this function may be called.
+    dll: Ptr<Dll>,
+    pub name: String,
+    cif: libffi::Cif,
+    return_type: CType,
+    symbol: *mut std::ffi::c_void,
+}
+
+impl DllFunc {
+    /// Assumes that `symbol` is a valid pointer and corresponds to a function in `dll`.
+    pub unsafe fn new<I>(
+        dll: Ptr<Dll>,
+        symbol: *mut std::ffi::c_void,
+        name: String,
+        arg_types: I,
+        return_type: CType,
+    ) -> Self
+    where
+        I: IntoIterator<Item = CType>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let cif = libffi::Cif::new(
+            arg_types.into_iter().map(CType::to_libffi_type),
+            return_type.to_libffi_type(),
+        );
+        Self {
+            dll,
+            name,
+            cif,
+            return_type,
+            symbol,
+        }
+    }
+
+    pub fn dll(&self) -> &Ptr<Dll> {
+        &self.dll
+    }
+
+    pub unsafe fn call<'a>(&self, args: impl IntoIterator<Item = &'a CValue>) -> CValue {
+        unsafe {
+            let args = args
+                .into_iter()
+                .map(|c_value| {
+                    debug_assert!(!matches!(c_value, CValue::Void(())));
+                    c_value.to_libffi_arg()
+                })
+                .collect::<Vec<libffi::Arg>>();
+            macro_rules! call {
+                ($($variant:ident),*$(,)?) => {
+                    match self.return_type {
+                        $(CType::$variant => CValue::$variant(self.cif
+                            .call(libffi::CodePtr(self.symbol), &args)),)*
+                    }
+                }
+            }
+            call!(
+                Char, Int, Uint, SizeT, UintPtrT, Int32T, Uint32T, Int64T, Uint64T, Void
+            )
+        }
+    }
+}
+
+impl PartialEq for DllFunc {
+    fn eq(&self, other: &Self) -> bool {
+        self.dll == other.dll && self.name == other.name
+    }
+}
+
+impl Eq for DllFunc {}
+
+impl PartialOrd for DllFunc {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DllFunc {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match self.dll.cmp(&other.dll) {
+            core::cmp::Ordering::Equal => {}
+            ord => return ord,
+        }
+        self.name.cmp(&other.name)
+    }
+}
+
+pub fn new_ptr<T>(value: T) -> Ptr<T> {
     Rc::new(RefCell::new(value))
 }
