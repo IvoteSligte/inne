@@ -4,12 +4,13 @@ use std::{
 };
 
 use crate::{
-    Ast, Context, Error, Errors, ModulePath, Package, SourceId, Span, Spanned, StringSegment,
-    SymbolId, ast,
+    Ast, Context, Error, Errors, MAIN_FUNC_NAME, ModulePath, Package, SourceId, Span, Spanned,
+    StringSegment, SymbolId, ast,
     mir::{self, Int},
 };
 
 pub use crate::ast::{AssignOp, BinaryOp, Name, UnaryOp};
+pub use crate::ffi::CType;
 
 mod cycle;
 mod display;
@@ -216,6 +217,8 @@ pub enum Type {
     Generic(GenericId),
     /// Value of a generic that is not used by an enum variant.
     UnknownGeneric,
+    /// C-compatible data.
+    CValue,
 }
 
 impl Type {
@@ -256,7 +259,7 @@ impl Type {
         use Type::*;
 
         match self {
-            Nothing | Int | Bool | Char | Range | UnknownGeneric => self.clone(),
+            Nothing | Int | Bool | Char | Range | UnknownGeneric | CValue => self.clone(),
             Ref(value) => Ref(Box::new(value.with_generics(generics))),
             List(element) => List(Box::new(element.with_generics(generics))),
             Map { key, value } => Map {
@@ -362,6 +365,15 @@ pub enum Builtin {
         list: Box<SpannedExpr>,
         index: Box<SpannedExpr>,
     },
+    ToC {
+        value: Box<SpannedExpr>,
+        c_type: CType,
+    },
+    FromC {
+        value: Box<SpannedExpr>,
+        c_type: CType,
+    },
+    // Globals
     ProjectDir,
 }
 
@@ -516,7 +528,54 @@ pub fn construct_hir<'ast>(
     modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
     dependencies: &[Package],
 ) -> (Option<Hir>, Vec<Error>) {
-    Constructor::map_ast_project(ctx, modules, dependencies)
+    let mut modules = ctx.with(|| {
+        modules
+            .into_iter()
+            .map(|(source, ast)| Module::new(source, ast))
+            .collect::<Vec<_>>()
+    });
+    debug_assert!(
+        modules
+            .iter()
+            .map(|module| &module.path)
+            .collect::<HashSet<_>>()
+            .len()
+            == modules.len(),
+        "Every module must have a unique path."
+    );
+    debug_assert!(
+        modules.iter().filter(|module| module.is_main).count() == 1,
+        "Exactly one root module must exist. Modules: {:#?}",
+        modules
+            .iter()
+            .map(|module| &module.path)
+            .collect::<Vec<_>>()
+    );
+    let mut funcs = Vec::new();
+    let mut types = Vec::new();
+    let mut globals = Vec::new();
+    let mut dependency_start_funcs = Vec::with_capacity(dependencies.len());
+    for package in dependencies {
+        package.append_to_hir(
+            ctx,
+            &mut modules,
+            &mut funcs,
+            &mut types,
+            &mut globals,
+            &mut dependency_start_funcs,
+        );
+    }
+    let main_func_symbol_id = ctx.symbols.get_or_add(MAIN_FUNC_NAME);
+    ctx.with(|| {
+        Constructor::map_ast_project(
+            modules,
+            funcs,
+            types,
+            globals,
+            dependency_start_funcs,
+            main_func_symbol_id,
+        )
+    })
 }
 
 /// Maps a name to its ID, the definition's name's span, and its number of parameters.
@@ -592,22 +651,25 @@ struct Constructor<'ast> {
 
     // -- Temporaries --
     modules: Vec<Module<'ast>>,
+    generics: &'ast [Name],
+    used_generics: Vec<bool>,
+    scopes: Vec<HashMap<SymbolId, Spanned<VarId>>>,
+    cycle_checker: CycleChecker,
+    main_func_symbol_id: SymbolId,
+
+    /// Spans of variables defined in the current function.
+    local_spans: Vec<Span>,
+
     // ---- For the current module ----
     source_id: SourceId,
     func_map: FuncMap,
     type_map: TypeMap,
     global_map: GlobalMap,
-
-    /// Spans of variables defined in the current function.
-    local_spans: Vec<Span>,
-
-    generics: &'ast [Name],
-    used_generics: Vec<bool>,
-    scopes: Vec<HashMap<SymbolId, Spanned<VarId>>>,
-    cycle_checker: CycleChecker,
 }
 
 impl<'ast> Constructor<'ast> {
+    /// Requires an active [Context].
+    ///
     /// Assumes that `modules` contains only files with the `.inne` extension,
     /// that `modules` contains exactly one module with the path `main` (the root),
     /// and that no two modules have the same path.
@@ -615,47 +677,13 @@ impl<'ast> Constructor<'ast> {
     /// Paths should be valid UTF-8.
     #[must_use]
     pub fn map_ast_project(
-        ctx: &mut Context,
-        modules: impl IntoIterator<Item = (SourceId, &'ast Ast)>,
-        dependencies: &[Package],
+        modules: Vec<Module<'ast>>,
+        funcs: Vec<Func>,
+        types: Vec<TypeDef>,
+        globals: Vec<Global>,
+        dependency_start_funcs: Vec<mir::Func>,
+        main_func_symbol_id: SymbolId,
     ) -> (Option<Hir>, Vec<Error>) {
-        let mut modules = ctx.with(|| {
-            modules
-                .into_iter()
-                .map(|(source, ast)| Module::new(source, ast))
-                .collect::<Vec<_>>()
-        });
-        debug_assert!(
-            modules
-                .iter()
-                .map(|module| &module.path)
-                .collect::<HashSet<_>>()
-                .len()
-                == modules.len(),
-            "Every module must have a unique path."
-        );
-        debug_assert!(
-            modules.iter().filter(|module| module.is_main).count() == 1,
-            "Exactly one root module must exist. Modules: {:#?}",
-            modules
-                .iter()
-                .map(|module| &module.path)
-                .collect::<Vec<_>>()
-        );
-        let mut funcs = Vec::new();
-        let mut types = Vec::new();
-        let mut globals = Vec::new();
-        let mut dependency_start_funcs = Vec::with_capacity(dependencies.len());
-        for package in dependencies {
-            package.append_to_hir(
-                ctx,
-                &mut modules,
-                &mut funcs,
-                &mut types,
-                &mut globals,
-                &mut dependency_start_funcs,
-            );
-        }
         let mut cycle_checker = CycleChecker::new();
         for func in &funcs {
             cycle_checker.add_def(DefId::Func(func.id));
@@ -682,41 +710,40 @@ impl<'ast> Constructor<'ast> {
             used_generics: Vec::new(),
             scopes: Vec::new(),
             cycle_checker,
+            main_func_symbol_id,
         };
-        ctx.with(|| {
-            for i in 0.._self.modules.len() {
-                _self.add_module_decls(i);
-            }
-            for i in 0.._self.modules.len() {
-                _self.add_module_imports(i);
-            }
-            for i in 0.._self.modules.len() {
-                _self.add_module_type_defs(i);
-            }
-            for i in 0.._self.modules.len() {
-                _self.map_module_stmts(i);
-            }
-            let (ordering, cycles) = _self
-                .cycle_checker
-                .into_canonical_ordering(&_self.funcs, &_self.globals);
-            if cycles.is_empty() {
-                reorder_globals(&mut _self.funcs, &mut _self.globals, &ordering);
-            } else {
-                add_cycle_errors(&mut _self.errors, &_self.funcs, &_self.globals, cycles);
-            }
-            let errors = _self.errors.into_inner();
-            debug_assert_ne!(_self.main_func_id, FuncId::UNKNOWN);
-            (
-                errors.is_empty().then_some(Hir {
-                    funcs: _self.funcs,
-                    types: _self.types,
-                    globals: _self.globals,
-                    dependency_start_funcs,
-                    main_func_id: _self.main_func_id,
-                }),
-                errors,
-            )
-        })
+        for i in 0.._self.modules.len() {
+            _self.add_module_decls(i);
+        }
+        for i in 0.._self.modules.len() {
+            _self.add_module_imports(i);
+        }
+        for i in 0.._self.modules.len() {
+            _self.add_module_type_defs(i);
+        }
+        for i in 0.._self.modules.len() {
+            _self.map_module_stmts(i);
+        }
+        let (ordering, cycles) = _self
+            .cycle_checker
+            .into_canonical_ordering(&_self.funcs, &_self.globals);
+        if cycles.is_empty() {
+            reorder_globals(&mut _self.funcs, &mut _self.globals, &ordering);
+        } else {
+            add_cycle_errors(&mut _self.errors, &_self.funcs, &_self.globals, cycles);
+        }
+        let errors = _self.errors.into_inner();
+        debug_assert_ne!(_self.main_func_id, FuncId::UNKNOWN);
+        (
+            errors.is_empty().then_some(Hir {
+                funcs: _self.funcs,
+                types: _self.types,
+                globals: _self.globals,
+                dependency_start_funcs,
+                main_func_id: _self.main_func_id,
+            }),
+            errors,
+        )
     }
 
     /// Registers function and type declarations for a module.
@@ -939,7 +966,10 @@ impl<'ast> Constructor<'ast> {
             self.funcs.push(Func {
                 id: self.main_func_id,
                 source_id: self.source_id,
-                name: (SymbolId::MAIN, Span::entire_source(self.source_id)),
+                name: (
+                    self.main_func_symbol_id,
+                    Span::entire_source(self.source_id),
+                ),
                 generics: Vec::new(),
                 params: Vec::new(),
                 return_type: None,
@@ -1245,89 +1275,116 @@ impl<'ast> Constructor<'ast> {
                         })
                     }};
                 }
-                match self.func_map.get(&name.0) {
-                    Some((func_id, _, num_params)) => {
-                        self.cycle_checker.link_to(DefId::Func(*func_id));
-                        let mut args = args.collect::<Vec<_>>();
-                        if args.len() < *num_params {
-                            self.errors.add(
-                                format!(
-                                    "The function '{}' takes {} parameters, but found only {}",
-                                    name.0,
-                                    num_params,
-                                    args.len()
-                                ),
-                                name.1,
-                            );
-                            args.extend((0..(*num_params - args.len())).map(|_| unknown()));
+                name.0.with(|name_str| {
+                    match self.func_map.get(&name.0) {
+                        Some((func_id, _, num_params)) => {
+                            self.cycle_checker.link_to(DefId::Func(*func_id));
+                            let mut args = args.collect::<Vec<_>>();
+                            if args.len() < *num_params {
+                                self.errors.add(
+                                    format!(
+                                        "The function '{}' takes {} parameters, but found only {}",
+                                        name_str,
+                                        num_params,
+                                        args.len()
+                                    ),
+                                    name.1,
+                                );
+                                args.extend((0..(*num_params - args.len())).map(|_| unknown()));
+                            }
+                            if args.len() > *num_params {
+                                self.errors.add(
+                                    format!(
+                                        "The function '{}' only takes {} parameters, but found {}",
+                                        name_str,
+                                        num_params,
+                                        args.len()
+                                    ),
+                                    name.1,
+                                );
+                                args.truncate(*num_params);
+                            }
+                            Expr::Call(Call {
+                                name: *name,
+                                func_id: *func_id,
+                                args,
+                            })
                         }
-                        if args.len() > *num_params {
-                            self.errors.add(
-                                format!(
-                                    "The function '{}' only takes {} parameters, but found {}",
-                                    name.0,
-                                    num_params,
-                                    args.len()
-                                ),
-                                name.1,
-                            );
-                            args.truncate(*num_params);
-                        }
-                        Expr::Call(Call {
-                            name: *name,
-                            func_id: *func_id,
-                            args,
-                        })
-                    }
-                    None if name.0 == SymbolId::PRINT => Expr::Builtin(Builtin::Print {
-                        args: args.collect(),
-                    }),
-                    None if name.0 == SymbolId::LEN => {
-                        let collection =
-                            next_arg!("'len' takes one argument, either a list or a map");
-                        if let Some(second_arg) = args.next() {
-                            self.errors
-                                .add("'len' only takes one argument", second_arg.1);
-                        }
-                        Expr::Builtin(Builtin::Len {
-                            collection: Box::new(collection),
-                        })
-                    }
-                    None if name.0 == SymbolId::CONTAINS => {
-                        let mut next = || {
-                            next_arg!("'contains' takes two arguments, a list or map, and a value")
-                        };
-                        Expr::Builtin(Builtin::Contains {
-                            collection: Box::new(next()),
-                            key: Box::new(next()),
-                        })
-                    }
-                    None if name.0 == SymbolId::PUSH => {
-                        let mut next =
-                            || next_arg!("'push' takes two arguments: a list and a value");
-                        let list = Box::new(next());
-                        let value = Box::new(next());
-                        Expr::Builtin(Builtin::Push { list, value })
-                    }
-                    None if name.0 == SymbolId::REMOVE_AT => {
-                        let mut next =
-                            || next_arg!("'remove_at' takes two arguments: a list and an index");
-                        let list = Box::new(next());
-                        let index = Box::new(next());
-                        Expr::Builtin(Builtin::RemoveAt { list, index })
-                    }
-                    None => {
-                        // TODO: add context if function is defined as variable, global, or type
-                        // TODO: add similarly named functions as context
-                        self.errors
-                            .add(format!("Unknown function '{}'", name.0), name.1);
-                        Expr::Call(Call {
-                            name: *name,
-                            func_id: FuncId::UNKNOWN,
+                        None if name_str == "print" => Expr::Builtin(Builtin::Print {
                             args: args.collect(),
-                        })
+                        }),
+                        None if name_str == "len" => {
+                            let collection =
+                                next_arg!("'len' takes one argument, either a list or a map");
+                            if let Some(second_arg) = args.next() {
+                                self.errors
+                                    .add("'len' only takes one argument", second_arg.1);
+                            }
+                            Expr::Builtin(Builtin::Len {
+                                collection: Box::new(collection),
+                            })
+                        }
+                        None if name_str == "contains" => {
+                            let mut next = || {
+                                next_arg!(
+                                    "'contains' takes two arguments, a list or map, and a value"
+                                )
+                            };
+                            Expr::Builtin(Builtin::Contains {
+                                collection: Box::new(next()),
+                                key: Box::new(next()),
+                            })
+                        }
+                        None if name_str == "push" => {
+                            let mut next =
+                                || next_arg!("'push' takes two arguments: a list and a value");
+                            let list = Box::new(next());
+                            let value = Box::new(next());
+                            Expr::Builtin(Builtin::Push { list, value })
+                        }
+                        None if name_str == "remove_at" => {
+                            let mut next = || {
+                                next_arg!("'remove_at' takes two arguments: a list and an index")
+                            };
+                            let list = Box::new(next());
+                            let index = Box::new(next());
+                            Expr::Builtin(Builtin::RemoveAt { list, index })
+                        }
+                        None if let Some(c_type_str) = name_str.strip_prefix("to_c_") => {
+                            match self.parse_c_type((c_type_str, name.1)) {
+                                Some(c_type) => Expr::Builtin(Builtin::ToC {
+                                    value: Box::new(next_arg!(
+                                        "'to_c_*' functions take exactly one argument"
+                                    )),
+                                    c_type,
+                                }),
+                                None => Expr::Unknown,
+                            }
+                        }
+                        None if let Some(c_type_str) = name_str.strip_prefix("from_c_") => {
+                            match self.parse_c_type((c_type_str, name.1)) {
+                                Some(c_type) => Expr::Builtin(Builtin::FromC {
+                                    value: Box::new(next_arg!(
+                                        "'from_c_*' functions take exactly one argument"
+                                    )),
+                                    c_type,
+                                }),
+                                None => Expr::Unknown,
+                            }
+                        }
+                        None => {
+                            // TODO: add context if function is defined as variable, global, or type
+                            // TODO: add similarly named functions as context
+                            self.errors
+                                .add(format!("Unknown function '{}'", name_str), name.1);
+                            Expr::Call(Call {
+                                name: *name,
+                                func_id: FuncId::UNKNOWN,
+                                args: args.collect(),
+                            })
+                        }
                     }
-                }
+                })
             }
             ast::Expr::EmptyList(ast::EmptyList { element_type }) => Expr::EmptyList(EmptyList {
                 element_type: self.map_type(element_type),
@@ -1473,7 +1530,7 @@ impl<'ast> Constructor<'ast> {
             ast::Expr::Var(name) => {
                 match self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
                     Some((id, _)) => Expr::Var(*id),
-                    None if *name == SymbolId::PROJECT_DIR => Expr::Builtin(Builtin::ProjectDir),
+                    None if *name == "PROJECT_DIR" => Expr::Builtin(Builtin::ProjectDir),
                     None if let Some((id, _)) = self.global_map.get(name) => {
                         self.cycle_checker.link_to(DefId::Global(*id));
                         Expr::Global(GlobalId(id.get()))
@@ -1514,20 +1571,17 @@ impl<'ast> Constructor<'ast> {
     #[must_use]
     fn map_type(&mut self, (r#type, span): &'ast ast::SpannedType) -> Spanned<Type> {
         let ast::Type { name, generics } = r#type;
-        if (name.0 == SymbolId::INT
-            || name.0 == SymbolId::BOOL
-            || name.0 == SymbolId::CHAR
-            || name.0 == SymbolId::STRING)
+        if (name.0 == "int" || name.0 == "bool" || name.0 == "char" || name.0 == "string")
             && !generics.is_empty()
         {
             self.errors
                 .add(format!("'{}' takes no generic arguments", name.0), *span);
         }
-        if name.0 == SymbolId::LIST && generics.len() != 1 {
+        if name.0 == "list" && generics.len() != 1 {
             self.errors
                 .add(format!("'list<Element>' takes one generic argument"), *span);
         }
-        if name.0 == SymbolId::MAP && generics.len() != 2 {
+        if name.0 == "map" && generics.len() != 2 {
             self.errors.add(
                 format!("'map<Key, Value>' takes two generic arguments"),
                 *span,
@@ -1539,11 +1593,12 @@ impl<'ast> Constructor<'ast> {
             .collect::<Vec<_>>();
         let num_generics = generics.len();
         let r#type = match name.0 {
-            s if s == SymbolId::INT => Type::Int,
-            s if s == SymbolId::BOOL => Type::Bool,
-            s if s == SymbolId::CHAR => Type::Char,
-            s if s == SymbolId::STRING => Type::string(),
-            s if s == SymbolId::LIST => {
+            s if s == "int" => Type::Int,
+            s if s == "bool" => Type::Bool,
+            s if s == "char" => Type::Char,
+            s if s == "c_value" => Type::CValue,
+            s if s == "string" => Type::string(),
+            s if s == "list" => {
                 let element = generics.into_iter().next().unwrap_or(Type::UNKNOWN);
                 if num_generics != 1 {
                     self.errors.add(
@@ -1556,7 +1611,7 @@ impl<'ast> Constructor<'ast> {
                 }
                 Type::List(Box::new(element))
             }
-            s if s == SymbolId::MAP => {
+            s if s == "map" => {
                 let mut iter = generics.into_iter();
                 let key = iter.next().unwrap_or(Type::UNKNOWN);
                 let value = iter.next().unwrap_or(Type::UNKNOWN);
@@ -1666,6 +1721,17 @@ impl<'ast> Constructor<'ast> {
         };
         self.errors.add(message, span);
         0 // Default value
+    }
+
+    fn parse_c_type(&mut self, (input, span): Spanned<&str>) -> Option<CType> {
+        match CType::try_from(input) {
+            Ok(c_type) => Some(c_type),
+            Err(()) => {
+                self.errors
+                    .add(format!("Invalid or unsupported C type '{input}'"), span);
+                None
+            }
+        }
     }
 }
 
@@ -1946,6 +2012,8 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             Builtin::Contains { collection, key } => on_expr!(*collection, *key),
             Builtin::Push { list, value } => on_expr!(*list, *value),
             Builtin::RemoveAt { list, index } => on_expr!(*list, *index),
+            Builtin::ToC { value, c_type: _ } => on_expr!(*value),
+            Builtin::FromC { value, c_type: _ } => on_expr!(*value),
             Builtin::ProjectDir => {}
         },
     }

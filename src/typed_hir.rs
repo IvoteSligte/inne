@@ -1,8 +1,8 @@
 use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
-    Assign, AssignOp, Binary, BinaryOp, Block, Builtin, Call, Choice, EmptyList, EmptyMap, Expr,
-    Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId,
+    Assign, AssignOp, Binary, BinaryOp, Block, Builtin, CType, Call, Choice, EmptyList, EmptyMap,
+    Expr, Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId,
     Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name,
     Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef, TypeId, TypeLiteral, Unary,
     UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
@@ -1084,6 +1084,33 @@ impl<'hir> TypeChecker<'hir> {
                 }
             }
             Builtin::ProjectDir => Type::string(),
+            Builtin::ToC { value, c_type } => {
+                let value_span = value.1;
+                let value = self.check_expr(value, Owned);
+                let expected = c_type.to_inne_type();
+                if value != expected {
+                    self.errors.add(
+                        format!(
+                            "Expected type '{}', but found '{}'",
+                            self.display(&expected),
+                            self.display(&value)
+                        ),
+                        value_span,
+                    );
+                }
+                Type::CValue
+            }
+            Builtin::FromC { value, c_type } => {
+                let value_span = value.1;
+                let value = self.check_expr(value, Owned);
+                if value != Type::CValue {
+                    self.errors.add(
+                        format!("Expected 'c_value', but found '{}'", self.display(&value)),
+                        value_span,
+                    );
+                }
+                c_type.to_inne_type()
+            }
         }
     }
 

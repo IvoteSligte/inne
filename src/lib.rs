@@ -1,3 +1,4 @@
+pub mod ffi;
 pub mod hir;
 pub mod interpreter;
 pub mod mir;
@@ -70,3 +71,9 @@ pub fn compile_and_run(root_path: Option<PathBuf>, target_dir: Option<impl AsRef
     })()
     .is_some()
 }
+
+/// ID of the compiler-internal `%start` function.
+pub const START_FUNC_NAME: &str = "%start";
+
+/// ID of the compiler-internal `%main` function.
+pub const MAIN_FUNC_NAME: &str = "%main";

@@ -2,7 +2,7 @@ use crate::{Mir, mir::*};
 
 pub mod value;
 
-use value::{Int, Value, ValueOrPtr};
+use value::{CValue, Int, Value, ValueOrPtr};
 
 const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
 
@@ -392,6 +392,40 @@ impl<'ir> Interpreter<'ir> {
                 _ => unreachable!(),
             },
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
+            Op::ToC { value, c_type } => {
+                let value = self.get_local(*value);
+                Value::CValue(self.value_to_c_value(value, *c_type)).into()
+            }
+            Op::FromC {
+                value,
+                c_type: expected_c_type,
+            } => {
+                let Value::CValue(CValue { value, c_type }) = self.get_local(*value) else {
+                    unreachable!()
+                };
+                debug_assert_eq!(c_type, expected_c_type);
+                match c_type.to_inne_type() {
+                    Type::Char => {
+                        // C characters fit in u8.
+                        Value::Char(char::from(u8::try_from(*value).unwrap()))
+                    }
+                    Type::Int => {
+                        if c_type.is_signed() {
+                            // Casting 'value as _' is necessary to interpret the sign of value
+                            // correctly. This is not the case for unsigned types, since C values
+                            // are stored as an unsigned type (u64).
+                            Value::Int(*value as _)
+                        } else {
+                            match Int::try_from(*value) {
+                                Ok(int) => Value::Int(int),
+                                Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                .into()
+            }
         };
         self.set_local(stmt.local_id, value_or_ptr);
     }
@@ -476,6 +510,7 @@ impl<'ir> Interpreter<'ir> {
             Value::Int(int) => write!(f, "{}", int),
             Value::Bool(bool) => write!(f, "{}", bool),
             Value::Char(char) => write!(f, "{char}"),
+            Value::CValue(CValue { value, c_type }) => write!(f, "({c_type}){value}"),
             Value::List { ptr, is_string } => {
                 self.write_slice(f, &ptr.borrow(), *is_string, is_nested)
             }
@@ -595,6 +630,10 @@ impl<'ir> Interpreter<'ir> {
             Value::Int(int) => Value::Int(*int),
             Value::Bool(bool) => Value::Bool(*bool),
             Value::Char(char) => Value::Char(*char),
+            Value::CValue(CValue { value, c_type }) => Value::CValue(CValue {
+                value: *value,
+                c_type: *c_type,
+            }),
             Value::List { ptr, is_string } => self.deepcopy_slice(&ptr.borrow(), *is_string),
             Value::Map(map) => Value::new_map(
                 (*map.borrow())
@@ -637,5 +676,41 @@ impl<'ir> Interpreter<'ir> {
         let value_or_ptr = self.get_local_or_ptr(local_id);
         debug_assert!(!matches!(value_or_ptr, ValueOrPtr::Value(_)));
         self.apply_to_value(value_or_ptr, Value::clone)
+    }
+
+    fn value_to_c_value(&self, value: &Value, c_type: CType) -> CValue {
+        let value = match value {
+            &Value::Int(int) => {
+                let is_ok = match c_type {
+                    // Unsigned integers
+                    CType::Uint => std::ffi::c_uint::try_from(int).is_ok(),
+                    CType::Uint32T => u32::try_from(int).is_ok(),
+                    CType::Uint64T => u64::try_from(int).is_ok(),
+                    CType::SizeT => usize::try_from(int).is_ok(),
+
+                    // Signed integers
+                    CType::Int => std::ffi::c_int::try_from(int).is_ok(),
+                    CType::Int32T => i32::try_from(int).is_ok(),
+                    CType::Int64T => i64::try_from(int).is_ok(),
+
+                    _ => unreachable!(),
+                };
+                if !is_ok {
+                    // TODO: Inne-native panic instead of compiler crash
+                    panic!("The value '{int}' does not fit inside the C type size_t")
+                }
+                int as _
+            }
+            Value::Char(char) => {
+                debug_assert_eq!(c_type, CType::Char);
+                if !char.is_ascii() {
+                    // TODO: Inne-native panic instead of compiler crash
+                    panic!("The given character '{char}' must be ASCII");
+                }
+                *char as _
+            }
+            _ => unreachable!(),
+        };
+        CValue { value, c_type }
     }
 }

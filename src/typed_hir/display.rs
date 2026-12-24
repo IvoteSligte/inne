@@ -22,7 +22,7 @@ impl std::fmt::Display for Display<'_, &'_ Type> {
             value: r#type,
         } = self;
         match r#type {
-            Type::Nothing | Type::Int | Type::Bool | Type::Char | Type::Range => {
+            Type::Nothing | Type::Int | Type::Bool | Type::Char | Type::Range | Type::CValue => {
                 hir::Display(*r#type).fmt(f)
             }
             Type::Ref(value) => write!(f, "ref {}", self.with(value)),

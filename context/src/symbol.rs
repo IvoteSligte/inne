@@ -2,42 +2,13 @@ use std::collections::HashMap;
 
 use crate::CONTEXT;
 
+#[derive(Default)]
 pub struct Symbols {
     map: HashMap<String, SymbolId>,
     list: Vec<String>,
 }
 
-impl Default for Symbols {
-    fn default() -> Self {
-        let mut _self = Self {
-            map: HashMap::new(),
-            list: Vec::new(),
-        };
-        for s in Self::BUILTIN {
-            _self.add(s);
-        }
-        _self
-    }
-}
-
 impl Symbols {
-    pub const BUILTIN: &[&str] = &[
-        "%start",
-        "%main",
-        "int",
-        "bool",
-        "char",
-        "string",
-        "list",
-        "map",
-        "print",
-        "len",
-        "contains",
-        "push",
-        "remove_at",
-        "PROJECT_DIR",
-    ];
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -92,26 +63,7 @@ utils::usize_newtype! {
 }
 
 impl SymbolId {
-    // These must be synchronized with Symbols::BUILTIN.
-
-    /// ID of the compiler-internal `%start` function.
-    pub const START: Self = Self(0);
-    /// ID of the compiler-internal `%main` function.
-    pub const MAIN: Self = Self(1);
-    pub const INT: Self = Self(2);
-    pub const BOOL: Self = Self(3);
-    pub const CHAR: Self = Self(4);
-    pub const STRING: Self = Self(5);
-    pub const LIST: Self = Self(6);
-    pub const MAP: Self = Self(7);
-    pub const PRINT: Self = Self(8);
-    pub const LEN: Self = Self(9);
-    pub const CONTAINS: Self = Self(10);
-    pub const PUSH: Self = Self(11);
-    pub const REMOVE_AT: Self = Self(12);
-    pub const PROJECT_DIR: Self = Self(13);
-
-    /// Applies `f` to the string this symbol ID represents.
+    /// APPLIES `f` to the string this symbol ID represents.
     ///
     /// Requires an active context.
     /// Use [Context::with](crate::Context::with) to activate one.
@@ -161,6 +113,18 @@ impl std::fmt::Debug for SymbolId {
 impl std::fmt::Display for SymbolId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.with(|str| f.write_str(str))
+    }
+}
+
+impl PartialEq<&str> for SymbolId {
+    fn eq(&self, other: &&str) -> bool {
+        self.with(|str| str == *other)
+    }
+}
+
+impl PartialEq<SymbolId> for &str {
+    fn eq(&self, other: &SymbolId) -> bool {
+        other == self
     }
 }
 

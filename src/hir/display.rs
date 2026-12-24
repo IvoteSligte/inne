@@ -38,6 +38,7 @@ impl std::fmt::Display for Display<&Type> {
             }
             Type::Generic(id) => return write!(f, "#{id}"),
             Type::UnknownGeneric => "?",
+            Type::CValue => "c_value",
         })
     }
 }
@@ -267,6 +268,8 @@ impl std::fmt::Display for Expr {
                 Builtin::Push { list, value } => write_call(f, "Push", [&**list, &**value]),
                 Builtin::RemoveAt { list, index } => write_call(f, "RemoveAt", [&**list, &**index]),
                 Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
+                Builtin::ToC { value, c_type } => write!(f, "ToC({}, {c_type})", value.0),
+                Builtin::FromC { value, c_type } => write!(f, "FromC({}, {c_type})", value.0),
             },
             Expr::Unknown => f.write_str("<unknown>"),
         }

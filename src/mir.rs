@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
-use crate::{Context, Error, Errors, StringSegment, SymbolId, TypedHir, typed_hir as thir};
+use crate::{
+    Context, Error, Errors, START_FUNC_NAME, StringSegment, SymbolId, TypedHir, typed_hir as thir,
+};
 
-pub use crate::typed_hir::{FuncId, GlobalId, TypeDef, TypeId};
+pub use crate::typed_hir::{CType, FuncId, GlobalId, Type, TypeDef, TypeId};
 
 mod display;
 
@@ -192,9 +194,6 @@ pub enum Op {
         list: LocalId,
         index: LocalId,
     },
-    ProjectDir {
-        path: String,
-    },
     Format {
         args: Vec<LocalId>,
     },
@@ -206,6 +205,17 @@ pub enum Op {
     Next {
         target: LocalId,
         iter: LocalId,
+    },
+    ProjectDir {
+        path: String,
+    },
+    ToC {
+        value: LocalId,
+        c_type: CType,
+    },
+    FromC {
+        value: LocalId,
+        c_type: CType,
     },
 }
 
@@ -265,11 +275,12 @@ pub struct ConstantVariant {
 }
 
 pub fn construct_mir<'ir>(
-    ctx: &Context,
+    ctx: &mut Context,
     typed_hir: &'ir TypedHir,
     project_dir: impl ToString,
 ) -> (Option<Mir>, Vec<Error>) {
-    ctx.with(|| Constructor::map_typed_hir(typed_hir, project_dir))
+    let start_func_symbol_id = ctx.symbols.get_or_add(START_FUNC_NAME);
+    ctx.with(|| Constructor::map_typed_hir(typed_hir, project_dir, start_func_symbol_id))
 }
 
 struct Constructor {
@@ -283,6 +294,7 @@ impl Constructor {
     pub fn map_typed_hir(
         typed_hir: &TypedHir,
         project_dir: impl ToString,
+        start_func_symbol_id: SymbolId,
     ) -> (Option<Mir>, Vec<Error>) {
         let mut _self = Self {
             errors: Errors::new(),
@@ -298,6 +310,7 @@ impl Constructor {
             &typed_hir.globals,
             &typed_hir.dependency_start_funcs,
             typed_hir.main_func_id,
+            start_func_symbol_id,
         );
         funcs.push(start_func);
         let errors = _self.errors.into_inner();
@@ -321,8 +334,9 @@ impl Constructor {
         globals: &[thir::Global],
         dependency_start_funcs: &[Func],
         main_func_id: FuncId,
+        start_func_symbol_id: SymbolId,
     ) -> Func {
-        let mut builder = FuncBuilder::new(SymbolId::START, 0);
+        let mut builder = FuncBuilder::new(start_func_symbol_id, 0);
         for func in dependency_start_funcs {
             let func_id = FuncId(funcs.len());
             funcs.push(func.clone());
@@ -763,6 +777,14 @@ impl Constructor {
                     },
                     thir::Builtin::ProjectDir => Op::ProjectDir {
                         path: self.project_dir.clone(),
+                    },
+                    thir::Builtin::ToC { value, c_type } => Op::ToC {
+                        value: map(value),
+                        c_type: *c_type,
+                    },
+                    thir::Builtin::FromC { value, c_type } => Op::FromC {
+                        value: map(value),
+                        c_type: *c_type,
                     },
                 };
                 builder.push_op(op, target)

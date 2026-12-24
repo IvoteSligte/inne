@@ -45,6 +45,7 @@ pub enum Id {
     Char,
     String,
     UnknownGeneric,
+    CData,
     Ref,
     /// Used for variants and members, since those symbols are only resolved during type checking.
     Unresolved,
@@ -132,6 +133,7 @@ pub fn type_find((r#type, span): &Spanned<Type>, f: &mut impl FnMut(Span, Id, bo
         Type::Bool => f(span, Id::Bool, false),
         Type::Char => f(span, Id::Char, false),
         Type::UnknownGeneric => f(span, Id::UnknownGeneric, false),
+        Type::CValue => f(span, Id::CData, false),
         Type::Ref(_) => {
             let span = Span::new(span.start, span.start + 3, span.source_id);
             f(span, Id::Ref, false);
@@ -334,6 +336,8 @@ pub fn expr_find_inner(
                 expr_find!(index)
             }
             Builtin::ProjectDir => {}
+            Builtin::ToC { value, c_type: _ } => expr_find!(value),
+            Builtin::FromC { value, c_type: _ } => expr_find!(value),
         },
         Expr::Unknown => {}
     }

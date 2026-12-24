@@ -1,0 +1,34 @@
+print("Signed integer test")
+
+var int = -32768
+print("Original int: {int}")
+
+var c_int = to_c_int(int)
+print("C int: {c_int}")
+
+var int = from_c_int(c_int)
+print("Inne int: {int}")
+
+
+print("\nUnsigned integer test")
+
+var int = 32768
+print("Original uint: {int}")
+
+var c_int = to_c_uint(int)
+print("C uint: {c_int}")
+
+var int = from_c_uint(c_int)
+print("Inne uint: {int}")
+
+
+print("\nChar test")
+
+var char = 'h'
+print("Original char: '{char}'")
+
+var c_char = to_c_char(char)
+print("C char: '{c_char}'")
+
+var char = from_c_char(c_char)
+print("Inne char: '{char}'")

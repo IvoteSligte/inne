@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use crate::hir::TypeId;
 
-pub use crate::mir::{Constant, ConstantVariant, Int};
+pub use crate::mir::{CType, Constant, ConstantVariant, Int};
 
 // TODO: better name for type values than just 'Type'
 
@@ -16,6 +16,7 @@ pub enum Value {
     Map(Ptr<Map>),
     Range { start: Int, end: Int },
     Type(Ptr<Type>),
+    CValue(CValue),
 }
 
 impl Value {
@@ -161,6 +162,12 @@ impl Ord for MapIter {
     fn cmp(&self, _other: &Self) -> std::cmp::Ordering {
         unreachable!("MapIter cannot be compared for ordering")
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CValue {
+    pub value: u64,
+    pub c_type: CType,
 }
 
 pub fn create_pointer<T>(value: T) -> Ptr<T> {
