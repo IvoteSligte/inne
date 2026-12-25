@@ -40,7 +40,13 @@ pub struct Type {
 #[derive(Debug, Clone)]
 pub struct Import {
     pub path: Spanned<Vec<Name>>,
-    pub items: Vec<Name>,
+    pub items: Vec<ImportItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportItem {
+    pub name: Name,
+    pub alias: Option<Name>,
 }
 
 #[derive(Debug, Clone)]

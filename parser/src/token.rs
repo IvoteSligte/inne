@@ -101,6 +101,8 @@ impl Token {
                 | Or
                 | Not
                 | To
+                | As
+                | Alias
         )
     }
 

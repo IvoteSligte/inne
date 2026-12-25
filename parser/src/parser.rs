@@ -313,8 +313,15 @@ impl<'parent> Parser<'parent> {
             s.take_if_eq(Token::Colon)?;
             let items = s.repeated(|s| {
                 let name = s.ident()?;
+                let alias = match s
+                    .take_if_eq(Token::As)
+                    .map(|_| s.must("alias", |s| s.ident()))
+                {
+                    Some(alias) => Some(alias?),
+                    None => None,
+                };
                 let _ = s.take_if_eq(Token::Comma);
-                Some(name)
+                Some(ImportItem { name, alias })
             });
             (!items.is_empty()).then_some(items)
         })?;

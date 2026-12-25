@@ -844,15 +844,16 @@ impl<'ast> Constructor<'ast> {
             };
             match find_module(&self.modules, &self.modules[index].path, &path.0) {
                 Ok(module) => {
-                    for item_name in items {
+                    for item in items {
                         let mut found = false;
-                        if let Some(func) = module.func_map.get(&item_name.0) {
+                        let insert_name = item.alias.unwrap_or(item.name);
+                        if let Some(func) = module.func_map.get(&item.name.0) {
                             if check_func_not_exists(
                                 &mut self.func_map,
                                 &mut self.errors,
-                                *item_name,
+                                insert_name,
                             ) {
-                                self.func_map.insert(item_name.0, *func);
+                                self.func_map.insert(insert_name.0, *func);
                             }
                             // Technically, multiple definitions with the same name are allowed,
                             // so long as they are in different namespaces (functions, types, globals).
@@ -860,23 +861,23 @@ impl<'ast> Constructor<'ast> {
                             // conventions between namespaces, but anything is better than undefined behavior.
                             found = true;
                         }
-                        if let Some(r#type) = module.type_map.get(&item_name.0) {
+                        if let Some(r#type) = module.type_map.get(&item.name.0) {
                             if check_type_not_exists(
                                 &mut self.type_map,
                                 &mut self.errors,
-                                *item_name,
+                                insert_name,
                             ) {
-                                self.type_map.insert(item_name.0, *r#type);
+                                self.type_map.insert(insert_name.0, *r#type);
                             }
                             found = true;
                         }
-                        if let Some(global) = module.global_map.get(&item_name.0) {
+                        if let Some(global) = module.global_map.get(&item.name.0) {
                             if check_global_not_exists(
                                 &mut self.global_map,
                                 &mut self.errors,
-                                *item_name,
+                                insert_name,
                             ) {
-                                self.global_map.insert(item_name.0, *global);
+                                self.global_map.insert(insert_name.0, *global);
                             }
                             found = true;
                         }
@@ -884,9 +885,9 @@ impl<'ast> Constructor<'ast> {
                             self.errors.add(
                                 format!(
                                     "No function, type, or global with the name '{}' found in '{}'",
-                                    item_name.0, module.path
+                                    item.name.0, module.path
                                 ),
-                                item_name.1,
+                                item.name.1,
                             );
                             // TODO: register the item in an 'unknown_set' and use that to suppress errors related to unknown definitions
                         }

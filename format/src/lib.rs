@@ -210,7 +210,12 @@ impl Format for Stmt {
                         f.put(Token::Comma)?;
                         f.put_space()?;
                     }
-                    f.put(Token::Ident(item.0))?;
+                    f.put(Token::Ident(item.name.0))?;
+                    if let Some(alias) = item.alias {
+                        f.put_space()?;
+                        f.put_keyword(Token::As)?;
+                        f.put(Token::Ident(alias.0))?;
+                    }
                 }
                 Ok(())
             }
