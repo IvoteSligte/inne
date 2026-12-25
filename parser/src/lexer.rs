@@ -5,8 +5,6 @@ pub type SpannedToken = Spanned<Token>;
 
 use Token::*;
 
-// TODO: disallow '12345identifier' as [INT, IDENT]
-
 /// Note that this will still produce a list of tokens even when errors have been encountered.
 pub fn lex(context: &mut Context, source: SourceId) -> (Vec<SpannedToken>, Vec<LexError>) {
     let text = &context.sources.get(source).unwrap().text;
@@ -226,11 +224,18 @@ impl<'src> Lexer<'src> {
 
     fn keyword(&mut self, keyword: &str, token: Token) -> bool {
         rule!(self, cursor, if cursor.take_prefix(keyword)
-            && cursor.peek().is_none_or(|c| !c.is_alphabetic() && c != '_'),
+            && cursor.peek().is_none_or(|c| !c.is_alphanumeric() && c != '_'),
         {
             let (_, span) = cursor.commit();
             self.tokens.push((token, span));
         })
+    }
+
+    fn keywords(&mut self, keywords: &[(&str, Token)]) -> bool {
+        keywords
+            .iter()
+            .copied()
+            .any(|(keyword, token)| self.keyword(keyword, token))
     }
 
     fn symbol(&mut self, symbol: &str, token: Token) -> bool {
@@ -240,6 +245,13 @@ impl<'src> Lexer<'src> {
         })
     }
 
+    fn symbols(&mut self, symbols: &[(&str, Token)]) -> bool {
+        symbols
+            .iter()
+            .copied()
+            .any(|(symbol, token)| self.symbol(symbol, token))
+    }
+
     fn create_span(&self, start: usize, end: usize) -> Span {
         Span::new(start, end, self.source)
     }
@@ -247,66 +259,72 @@ impl<'src> Lexer<'src> {
     // --- Inne-specific lexing functions ---
 
     fn inne_operator(&mut self) -> bool {
-        self.keyword("and", And)
-            || self.keyword("or", Or)
-            || self.keyword("not", Not)
-            || self.symbol("==", EqEq)
-            || self.symbol("!=", BangEq)
-            || self.symbol("<=", LAngleEq)
-            || self.symbol(">=", RAngleEq)
-            || self.symbol("+=", PlusEq)
-            || self.symbol("-=", MinusEq)
-            || self.symbol("*=", StarEq)
-            || self.symbol("/=", SlashEq)
-            || self.symbol("%=", PercentEq)
-            || self.symbol("=", Eq)
-            || self.symbol("%", Percent)
-            || self.symbol("*", Star)
-            || self.symbol("/", Slash)
-            || self.symbol("+", Plus)
-            || self.symbol("-", Minus)
-            || self.symbol("<", LAngle)
-            || self.symbol(">", RAngle)
+        self.keywords(&[("and", And), ("or", Or), ("not", Not)])
+            || self.symbols(&[
+                ("==", EqEq),
+                ("!=", BangEq),
+                ("<=", LAngleEq),
+                (">=", RAngleEq),
+                ("+=", PlusEq),
+                ("-=", MinusEq),
+                ("*=", StarEq),
+                ("/=", SlashEq),
+                ("%=", PercentEq),
+                ("=", Eq),
+                ("%", Percent),
+                ("*", Star),
+                ("/", Slash),
+                ("+", Plus),
+                ("-", Minus),
+                ("<", LAngle),
+                (">", RAngle),
+            ])
     }
 
     fn inne_keyword(&mut self) -> bool {
-        self.keyword("func", Func)
-            || self.keyword("var", Var)
-            || self.keyword("global", Global)
-            || self.keyword("if", If)
-            || self.keyword("else", Else)
-            || self.keyword("match", Match)
-            || self.keyword("for", For)
-            || self.keyword("while", While)
-            || self.keyword("loop", Loop)
-            || self.keyword("break", Break)
-            || self.keyword("continue", Continue)
-            || self.keyword("return", Return)
-            || self.keyword("in", In)
-            || self.keyword("import", Import)
-            || self.keyword("use", Use)
-            || self.keyword("type", Type)
-            || self.keyword("true", Bool(true))
-            || self.keyword("false", Bool(false))
-            || self.keyword("ref", Ref)
-            || self.keyword("to", To)
+        self.keywords(&[
+            ("func", Func),
+            ("var", Var),
+            ("global", Global),
+            ("if", If),
+            ("else", Else),
+            ("match", Match),
+            ("for", For),
+            ("while", While),
+            ("loop", Loop),
+            ("break", Break),
+            ("continue", Continue),
+            ("return", Return),
+            ("in", In),
+            ("import", Import),
+            ("use", Use),
+            ("type", Type),
+            ("true", Bool(true)),
+            ("false", Bool(false)),
+            ("ref", Ref),
+            ("to", To),
+            ("as", As),
+            ("alias", Alias),
+        ])
     }
 
     fn inne_symbol(&mut self) -> bool {
-        self.symbol("{", LBrace)
-            || self.symbol("}", RBrace)
-            || self.symbol("(", LParen)
-            || self.symbol(")", RParen)
-            || self.symbol("[", LBracket)
-            || self.symbol("]", RBracket)
-            || self.symbol(".", Dot)
-            || self.symbol(",", Comma)
-            || self.symbol("->", Arrow)
-            || self.symbol("::", ColonColon)
-            || self.symbol(":", Colon)
-            || self.symbol("@", At)
-            || self.symbol("#", Hashtag)
-            || self.symbol("$", Dollar)
+        self.symbols(&[
+            ("{", LBrace),
+            ("}", RBrace),
+            ("(", LParen),
+            (")", RParen),
+            ("[", LBracket),
+            ("]", RBracket),
+            (".", Dot),
+            (",", Comma),
+            ("->", Arrow),
+            ("::", ColonColon),
+            (":", Colon),
+            ("@", At),
+            ("#", Hashtag),
+            ("$", Dollar),
+        ])
     }
 
     fn inne_ident(&mut self) -> bool {
@@ -318,7 +336,9 @@ impl<'src> Lexer<'src> {
     }
 
     fn inne_int(&mut self) -> bool {
-        rule!(self, cursor, if cursor.take_while(|c| c.is_ascii_digit()), {
+        rule!(self, cursor, if cursor.take_while(|c| c.is_ascii_digit())
+            && cursor.peek().is_none_or(char::is_whitespace),
+        {
             let (text, span) = cursor.commit();
             self.tokens.push((Token::Int(self.symbols.get_or_add(text)), span));
         })

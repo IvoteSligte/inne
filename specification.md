@@ -82,10 +82,10 @@ Globals, indicated by `global`, can be accessed from inside any function and mod
 
 Example:
 ```
-global ten = 10
+global TEN = 10
 
 func one_hundred() {
-    var hundred = ten * ten
+    var hundred = TEN * TEN
     return hundred
 }
 
@@ -357,3 +357,9 @@ Project names must be ASCII and start with an alphabetic character followed by c
 
 The `PROJECT_DIR` builtin can be used to get the path to the directory containing the root `Project.toml` file.
 Compiling an Inne program will fail if the `PROJECT_DIR` path is not valid UTF-8, since Inne only supports UTF-8 strings.
+
+## Naming Conventions
+
+Globals should be `SCREAMING_SNAKE_CASE`, types should be `CamelCase`, and functions and variables should be `snake_case`.
+
+Using incorrect casing is not an error, but should be avoided.

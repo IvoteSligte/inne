@@ -23,6 +23,8 @@ pub enum Token {
     Type,
     Ref,
     To,
+    As,
+    Alias,
     // Tokens with stored data
     Ident(SymbolId),
     Int(SymbolId),
@@ -156,6 +158,8 @@ impl std::fmt::Display for Token {
             Type => "type",
             Ref => "ref",
             To => "to",
+            As => "as",
+            Alias => "alias",
             Ident(ident) => return ident.with(|str| f.write_str(str)),
             Bool(bool) => return write!(f, "{bool}"),
             Int(int) => return int.with(|str| f.write_str(str)),
