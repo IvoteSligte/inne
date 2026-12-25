@@ -1393,8 +1393,9 @@ impl<'ast> Constructor<'ast> {
                         None if name_str == "dll_get_func" => {
                             check_arg_count!(
                                 4,
-                                "'dll_get_func' takes 4 arguments",
-                                "'dll_get_func' only takes arguments"
+                                "'dll_get_func' takes 4 arguments, but found {}",
+                                "'dll_get_func' only takes arguments, but found {}",
+                                args.len()
                             );
                             get_args!(dll, name, arg_types, return_type);
                             Expr::Builtin(Builtin::DllGetFunc {
