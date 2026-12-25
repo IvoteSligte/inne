@@ -70,6 +70,24 @@ fn run(args: &Args) -> bool {
     .is_some()
 }
 
+fn init() -> bool {
+    let current_dir = match std::env::current_dir() {
+        Ok(ok) => ok,
+        Err(err) => {
+            eprintln!("Failed to get the current directory: {err}");
+            return false;
+        }
+    };
+    match init_project(current_dir) {
+        // TODO: also initialize git repo (and prompt if git is not installed)
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("Failed to initialize project: {err}");
+            false
+        }
+    }
+}
+
 fn main() {
     let args = Args::parse();
 
@@ -81,14 +99,7 @@ fn main() {
                 false
             }
         },
-        Some(Command::Init) => match init_project("") {
-            // TODO: also initialize git repo (and prompt if git is not installed)
-            Ok(()) => true,
-            Err(err) => {
-                eprintln!("Failed to initialize project: {err}");
-                false
-            }
-        },
+        Some(Command::Init) => init(),
         None => run(&args),
     };
     match success {
