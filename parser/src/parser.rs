@@ -19,24 +19,21 @@ pub fn parse(
             .filter(|(token, _)| !matches!(token, Token::Comment(_)))
             .collect::<Vec<_>>();
         filter_newlines(&mut source);
-        let mut errors = Vec::new();
         let mut parser = Parser {
-            src: &source,
-            errors: &mut errors,
+            tokens: &source,
+            errors: Vec::new(),
             end: 0,
             source_id,
         };
-        // This check allows us to assume that source[0] is valid.
         let stmts = parser.repeated(Parser::stmt);
-        let end = parser.end;
-        if end < source.len() && errors.is_empty() {
-            errors.push((
+        // This check allows us to assume that source[parser.end] exists.
+        if parser.end < source.len() && parser.errors.is_empty() {
+            parser.errors.push((
                 format!("Expected function, struct, variable declaration, import or expression"),
-                source[end].1,
+                source[parser.end].1,
             ));
         }
-        let ast = Ast { stmts };
-        (ast, errors)
+        (Ast { stmts }, parser.errors)
     })
 }
 
@@ -45,36 +42,33 @@ const BRACKETS: (Token, Token) = (Token::LBracket, Token::RBracket);
 const BRACES: (Token, Token) = (Token::LBrace, Token::RBrace);
 const ANGLES: (Token, Token) = (Token::LAngle, Token::RAngle);
 
-struct Parser<'parent> {
-    src: &'parent [SpannedToken],
-    errors: &'parent mut Vec<ParseError>,
+struct Parser<'tokens> {
+    tokens: &'tokens [SpannedToken],
+    errors: Vec<ParseError>,
     end: usize,
     source_id: SourceId,
 }
 
-impl<'parent> Parser<'parent> {
-    fn atomic<T>(&mut self, func: impl FnOnce(&mut Parser<'_>) -> Option<T>) -> Option<T> {
-        let mut _self = Parser {
-            end: self.end,
-            src: self.src,
-            errors: self.errors,
-            source_id: self.source_id,
-        };
-        func(&mut _self).inspect(|_| {
-            self.end = _self.end;
-        })
+impl<'tokens> Parser<'tokens> {
+    fn atomic<T>(&mut self, func: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let saved_end = self.end;
+        match func(self) {
+            Some(value) => Some(value),
+            None => {
+                self.end = saved_end;
+                None
+            }
+        }
     }
 
-    fn spanned<T>(
-        &mut self,
-        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
-    ) -> Option<Spanned<T>> {
+    /// Assumes that `func` cannot match nothing.
+    fn spanned<T>(&mut self, func: impl FnOnce(&mut Self) -> Option<T>) -> Option<Spanned<T>> {
         // Assumes that `func` cannot match nothing.
-        let start_span = &self.src.get(self.end)?.1;
+        let start_span = &self.tokens.get(self.end)?.1;
         func(self).map(|value| {
             // self.src[self.end - 1] is safe because self.src.get(self.end)?
             // would return if there were no tokens.
-            let end_span = self.src[self.end - 1].1;
+            let end_span = self.tokens[self.end - 1].1;
             let span = start_span.union(end_span);
             (value, span)
         })
@@ -82,7 +76,7 @@ impl<'parent> Parser<'parent> {
 
     fn atomic_spanned<T>(
         &mut self,
-        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
+        func: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<Spanned<T>> {
         self.atomic(|s| s.spanned(func))
     }
@@ -91,7 +85,7 @@ impl<'parent> Parser<'parent> {
     fn parse_binary(
         &mut self,
         op_map: impl Fn(Token) -> Option<BinaryOp>,
-        func: impl Fn(&mut Parser<'_>) -> Option<SpannedExpr>,
+        func: impl Fn(&mut Self) -> Option<SpannedExpr>,
     ) -> Option<SpannedExpr> {
         let mut left = func(self)?;
         while let Some(op) = self.take_if_map(&op_map) {
@@ -111,13 +105,13 @@ impl<'parent> Parser<'parent> {
 
     fn end_span(&self) -> Span {
         let Some(&(_, span)) = self
-            .src
+            .tokens
             .get(self.end)
             .filter(|(token, _)| *token != Token::Newline)
         else {
             // Editors struggle with underlining whitespace,
             // so place the span on the last non-whitespace token.
-            let Some(&(_, last_span)) = self.src[..self.end]
+            let Some(&(_, last_span)) = self.tokens[..self.end]
                 .iter()
                 .rev()
                 .find(|(token, _)| *token != Token::Newline)
@@ -135,10 +129,10 @@ impl<'parent> Parser<'parent> {
     fn must<T>(
         &mut self,
         label: &'static str,
-        func: impl FnOnce(&mut Parser<'_>) -> Option<T>,
+        func: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         let maybe = self.atomic(func);
-        if maybe.is_none() && !self.src.is_empty() && self.errors.is_empty() {
+        if maybe.is_none() && !self.tokens.is_empty() && self.errors.is_empty() {
             self.errors
                 .push((format!("Failed to parse {label}"), self.end_span()))
         }
@@ -159,7 +153,7 @@ impl<'parent> Parser<'parent> {
     }
 
     fn remaining(&self) -> &[SpannedToken] {
-        &self.src[self.end..]
+        &self.tokens[self.end..]
     }
 
     #[must_use]

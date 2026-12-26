@@ -336,9 +336,7 @@ impl<'src> Lexer<'src> {
     }
 
     fn inne_int(&mut self) -> bool {
-        rule!(self, cursor, if cursor.take_while(|c| c.is_ascii_digit())
-            && cursor.peek().is_none_or(char::is_whitespace),
-        {
+        rule!(self, cursor, if cursor.take_while(|c| c.is_ascii_digit()), {
             let (text, span) = cursor.commit();
             self.tokens.push((Token::Int(self.symbols.get_or_add(text)), span));
         })
@@ -479,7 +477,7 @@ impl<'src> Lexer<'src> {
         }
         if start_invalid < end_invalid {
             self.errors.push((
-                "found invalid character(s)",
+                "Found invalid character(s)",
                 self.create_span(start_invalid, end_invalid),
             ));
         }
