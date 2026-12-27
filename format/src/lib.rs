@@ -164,7 +164,7 @@ impl Format for Stmt {
         use Stmt::*;
         delegate!(self, f,
             Func,
-            TypeDef,
+            EnumStruct,
             Global,
             VarDef,
             Assign,
@@ -278,7 +278,7 @@ impl Format for Param {
     }
 }
 
-impl Format for TypeDef {
+impl Format for EnumStruct {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         f.put_keyword(Token::Type)?;
         self.name.fmt(f)?;
@@ -355,7 +355,7 @@ impl Format for Expr {
             List,
             EmptyMap,
             Map,
-            TypeLiteral,
+            EnumStructLiteral,
             Index,
             Member,
             Range,
@@ -504,7 +504,7 @@ impl Format for Pair {
     }
 }
 
-impl Format for TypeLiteral {
+impl Format for EnumStructLiteral {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
         self.name.fmt(f)?;
         if let Some(variant) = &self.variant {

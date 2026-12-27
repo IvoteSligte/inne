@@ -1088,7 +1088,7 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::ToC { value, c_type } => {
                 let value_span = value.1;
                 let value = self.check_expr(value, Owned);
-                let expected = c_type.to_inne_type();
+                let expected = c_type.to_inne_type().unwrap();
                 if not_equal(&value, &expected) {
                     self.errors.add(
                         format!(
@@ -1110,7 +1110,29 @@ impl<'hir> TypeChecker<'hir> {
                         value_span,
                     );
                 }
-                c_type.to_inne_type()
+                c_type.to_inne_type().unwrap()
+            }
+            Builtin::CGetField { value, field_index } => {
+                let value_span = value.1;
+                let field_index_span = field_index.1;
+                let value = self.check_expr(value, Immediate);
+                let field_index = self.check_expr(field_index, Owned);
+                if not_equal(&value, &Type::CValue) {
+                    self.errors.add(
+                        format!("Expected 'c_value', but found '{}'", self.display(&value)),
+                        value_span,
+                    );
+                }
+                if not_equal(&field_index, &Type::Int) {
+                    self.errors.add(
+                        format!(
+                            "The field index must be an 'int', but found '{}'",
+                            self.display(&field_index)
+                        ),
+                        field_index_span,
+                    );
+                }
+                Type::CType
             }
             Builtin::DllOpen { path } => {
                 let path_span = path.1;

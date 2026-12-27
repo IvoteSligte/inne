@@ -207,7 +207,7 @@ impl std::fmt::Display for Stmt {
             Range { start, end } => write!(f, "Range(_{}, _{})", start, end),
             IntoIter(iter) => write!(f, "IntoIter(_{})", iter),
             Next { target, iter } => write!(f, "Next(_{}, _{})", target, iter),
-            Type {
+            EnumStruct {
                 type_id,
                 variant,
                 fields,
@@ -256,6 +256,7 @@ impl std::fmt::Display for Stmt {
                 "DllGetFunction(_{dll}, _{name}, _{arg_types}, _{return_type})"
             ),
             DllCall { dll_func, arg_list } => write!(f, "DllCall(_{dll_func}, _{arg_list})"),
+            CGetField { value, field_index } => write!(f, "CGetField(_{value}, _{field_index})"),
         }
     }
 }

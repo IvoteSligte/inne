@@ -290,6 +290,9 @@ impl std::fmt::Display for Expr {
                 Builtin::DllCall { dll_func, arg_list } => {
                     write!(f, "DllCall({}, {})", dll_func.0, arg_list.0)
                 }
+                Builtin::CGetField { value, field_index } => {
+                    write!(f, "CGetField({}, {})", value.0, field_index.0)
+                }
             },
             Expr::Unknown => f.write_str("<unknown>"),
         }

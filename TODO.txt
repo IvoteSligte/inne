@@ -39,6 +39,7 @@ language:
 - use `src` folder for Inne source files
   - requires changing the project root to `Project.toml`
 - more C types
+- set drop/copy callback for enum_struct types
 
 tooling:
 - autocomplete

@@ -2,11 +2,12 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use libffi::middle as libffi;
 
-use crate::{ffi::CValue, hir::TypeId};
+use crate::{
+    ffi::{CStructValue, CValue},
+    hir::TypeId,
+};
 
 pub use crate::mir::{CType, Constant, ConstantVariant, Int};
-
-// TODO: better name for type values than just 'Type'
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -17,7 +18,7 @@ pub enum Value {
     List { ptr: Ptr<List>, is_string: bool },
     Map(Ptr<Map>),
     Range { start: Int, end: Int },
-    Type(Ptr<Type>),
+    EnumStruct(Ptr<EnumStruct>),
     CValue(CValue),
     CType(CType),
     Dll(Ptr<Dll>),
@@ -42,8 +43,8 @@ impl Value {
         Self::Map(new_ptr(pairs.into_iter().collect()))
     }
 
-    pub fn new_type(r#type: Type) -> Self {
-        Self::Type(new_ptr(r#type))
+    pub fn new_enum_struct(r#type: EnumStruct) -> Self {
+        Self::EnumStruct(new_ptr(r#type))
     }
 }
 
@@ -68,7 +69,7 @@ impl From<Constant> for Value {
                 type_id,
                 variant,
                 fields,
-            } => Self::new_type(Type {
+            } => Self::new_enum_struct(EnumStruct {
                 type_id,
                 fields: fields.into_iter().map(Self::from).collect(),
                 variant: variant.map(|ConstantVariant { index, payload }| Variant {
@@ -87,8 +88,9 @@ pub type List = Vec<Value>;
 // TODO: have Map preserve insertion order (and just use a hashmap internally)
 pub type Map = BTreeMap<Value, Value>;
 
+/// Combined struct+enum type.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Type {
+pub struct EnumStruct {
     pub type_id: TypeId,
     pub variant: Option<Variant>,
     pub fields: Vec<Value>,
@@ -107,7 +109,7 @@ pub enum ValueOrPtr {
     /// Only valid for the duration of the current function.
     Ptr(usize),
     FieldPtr {
-        ptr: Ptr<Type>,
+        ptr: Ptr<EnumStruct>,
         field_index: usize,
     },
     ListIndexPtr {
@@ -208,7 +210,7 @@ pub struct DllFunc {
 
 impl DllFunc {
     /// Assumes that `symbol` is a valid pointer and corresponds to a function in `dll`.
-    pub unsafe fn new<I>(
+    pub unsafe fn new<'iter, I>(
         dll: Ptr<Dll>,
         symbol: *mut std::ffi::c_void,
         name: String,
@@ -216,7 +218,7 @@ impl DllFunc {
         return_type: CType,
     ) -> Self
     where
-        I: IntoIterator<Item = CType>,
+        I: IntoIterator<Item = &'iter CType>,
         I::IntoIter: ExactSizeIterator,
     {
         let cif = libffi::Cif::new(
@@ -245,11 +247,22 @@ impl DllFunc {
                     c_value.to_libffi_arg()
                 })
                 .collect::<Vec<libffi::Arg>>();
+            let code_ptr = libffi::CodePtr(self.symbol);
             macro_rules! call {
                 ($($variant:ident),*$(,)?) => {
-                    match self.return_type {
-                        $(CType::$variant => CValue::$variant(self.cif
-                            .call(libffi::CodePtr(self.symbol), &args)),)*
+                    match &self.return_type {
+                        $(CType::$variant => CValue::$variant(
+                            self.cif.call(code_ptr, &args),
+                        ),)*
+                        CType::Struct(struct_type) => {
+                            let mut return_value = CValue::Struct(CStructValue::new(struct_type.clone()));
+                            self.cif.call_return_into(
+                                code_ptr,
+                                &args,
+                                libffi::Ret::new(&mut return_value),
+                            );
+                            return_value
+                        }
                     }
                 }
             }

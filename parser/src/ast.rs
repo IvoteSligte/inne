@@ -13,7 +13,7 @@ pub type SpannedType = Spanned<Type>;
 pub enum Stmt {
     Import(Import),
     Func(Func),
-    TypeDef(TypeDef),
+    EnumStruct(EnumStruct),
     Global(Global),
     VarDef(VarDef),
     Expr(SpannedExpr),
@@ -66,7 +66,7 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone)]
-pub struct TypeDef {
+pub struct EnumStruct {
     pub name: Name,
     pub generics: Vec<Name>,
     pub fields: Vec<Field>,
@@ -106,7 +106,7 @@ pub enum Expr {
     List(List),
     EmptyMap(EmptyMap),
     Map(Map),
-    TypeLiteral(TypeLiteral),
+    EnumStructLiteral(EnumStructLiteral),
     Member(Member),
     Index(Index),
     Range(Range),
@@ -189,7 +189,7 @@ pub struct Pair {
 }
 
 #[derive(Debug, Clone)]
-pub struct TypeLiteral {
+pub struct EnumStructLiteral {
     pub name: Name,
     pub variant: Option<VariantLiteral>,
     pub fields: Vec<FieldLiteral>,

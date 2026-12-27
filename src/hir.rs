@@ -396,6 +396,10 @@ pub enum Builtin {
     },
     // Globals
     ProjectDir,
+    CGetField {
+        value: Box<(Expr, Span)>,
+        field_index: Box<(Expr, Span)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -791,7 +795,7 @@ impl<'ast> Constructor<'ast> {
                         self.func_map.insert(name.0, (id, name.1, params.len()));
                     }
                 }
-                ast::Stmt::TypeDef(ast::TypeDef { name, generics, .. }) => {
+                ast::Stmt::EnumStruct(ast::EnumStruct { name, generics, .. }) => {
                     // TODO: error if user defines type with same name as builtin
                     //       (unlikely because user-defined types should be PascalCase by convention)
                     if check_type_not_exists(&mut self.type_map, &mut self.errors, *name) {
@@ -920,7 +924,7 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         for stmt in self.modules[index].stmts {
-            let ast::Stmt::TypeDef(ast::TypeDef {
+            let ast::Stmt::EnumStruct(ast::EnumStruct {
                 name,
                 generics,
                 fields,
@@ -1112,7 +1116,7 @@ impl<'ast> Constructor<'ast> {
                     self.scopes = global_scopes;
                     self.cycle_checker.clear_current_def();
                 }
-                ast::Stmt::TypeDef(ast::TypeDef { name, .. }) => {
+                ast::Stmt::EnumStruct(ast::EnumStruct { name, .. }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
@@ -1429,7 +1433,10 @@ impl<'ast> Constructor<'ast> {
                                     value,
                                     c_type,
                                 }),
-                                None => Expr::Unknown,
+                                None => {
+                                    self.errors.add(format!("Unknown C type '{c_type_str}'"), name.1);                                    
+                                    Expr::Unknown
+                                },
                             }
                         }
                         None if let Some(c_type_str) = name_str.strip_prefix("from_c_") => {
@@ -1444,8 +1451,23 @@ impl<'ast> Constructor<'ast> {
                                     value,
                                     c_type,
                                 }),
-                                None => Expr::Unknown,
+                                None => {
+                                    self.errors.add(format!("Unknown C type '{c_type_str}'"), name.1);
+                                    Expr::Unknown
+                                },
                             }
+                        }
+                        None if name_str == "c_get_field" => {
+                            check_arg_count!(
+                                2,
+                                "'c_get_field' takes two arguments: a struct 'c_value' and a field index",
+                                "'c_get_field' takes only two arguments: a struct 'c_value' and a field index"
+                            );
+                            get_args!(value, field_index);
+                            Expr::Builtin(Builtin::CGetField {
+                                value,
+                                field_index,
+                            })
                         }
                         None => {
                             // TODO: add context if function is defined as variable, global, or type
@@ -1483,7 +1505,7 @@ impl<'ast> Constructor<'ast> {
                     })
                     .collect(),
             }),
-            ast::Expr::TypeLiteral(ast::TypeLiteral {
+            ast::Expr::EnumStructLiteral(ast::EnumStructLiteral {
                 name,
                 variant,
                 fields,
@@ -2131,6 +2153,7 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             Builtin::RemoveAt { list, index } => on_expr!(*list, *index),
             Builtin::ToC { value, c_type: _ } => on_expr!(*value),
             Builtin::FromC { value, c_type: _ } => on_expr!(*value),
+            Builtin::CGetField { value, field_index } => on_expr!(*value, *field_index),
             Builtin::CType(_) | Builtin::ProjectDir => {}
             Builtin::DllOpen { path } => on_expr!(*path),
             Builtin::DllGetFunc {

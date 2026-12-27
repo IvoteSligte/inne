@@ -176,9 +176,9 @@ pub fn stmts_find(func_id: FuncId, stmts: &[Stmt], f: &mut impl FnMut(Span, Id, 
 
 pub fn stmt_find(func_id: FuncId, stmt: &Stmt, f: &mut impl FnMut(Span, Id, bool)) {
     macro_rules! expr_find {
-        ($expr:expr) => {
-            expr_find(func_id, $expr, f)
-        };
+        ($($expr:expr),*) => {{
+            $(expr_find(func_id, $expr, f));*
+        }};
     }
     macro_rules! stmts_find {
         ($stmts:expr) => {
@@ -195,10 +195,7 @@ pub fn stmt_find(func_id: FuncId, stmt: &Stmt, f: &mut impl FnMut(Span, Id, bool
             op: _,
             target: assign_target,
             value,
-        }) => {
-            expr_find!(assign_target);
-            expr_find!(value)
-        }
+        }) => expr_find!(assign_target, value),
         Stmt::If(If { choices, r#else }) => {
             choices.iter().for_each(|choice| {
                 expr_find!(&choice.cond);
@@ -245,14 +242,16 @@ pub fn expr_find_inner(
     f: &mut impl FnMut(Span, Id, bool),
 ) {
     macro_rules! expr_find {
-        ($expr:expr) => {
-            expr_find(func_id, $expr, f)
-        };
+        ($($expr:expr),*) => {{
+            $(expr_find(func_id, $expr, f));*
+        }};
+        (each $exprs:expr) => {
+            $exprs.iter().for_each(|expr| expr_find(func_id, expr, f))
+        }
     }
     match expr {
         Expr::Binary(Binary { op: _, left, right }) => {
-            expr_find!(left);
-            expr_find!(right);
+            expr_find!(left, right);
         }
         Expr::Unary(Unary { op: _, expr }) => expr_find!(expr),
         Expr::Call(Call {
@@ -264,7 +263,7 @@ pub fn expr_find_inner(
             args.iter().for_each(|arg| expr_find!(arg));
         }
         Expr::EmptyList(EmptyList { element_type }) => type_find(element_type, f),
-        Expr::List(List { elements }) => elements.iter().for_each(|element| expr_find!(element)),
+        Expr::List(List { elements }) => expr_find!(each elements),
         Expr::EmptyMap(EmptyMap {
             key_type,
             value_type,
@@ -273,8 +272,7 @@ pub fn expr_find_inner(
             type_find(value_type, f);
         }
         Expr::Map(Map { pairs }) => pairs.iter().for_each(|Pair { key, value }| {
-            expr_find!(key);
-            expr_find!(value);
+            expr_find!(key, value);
         }),
         Expr::TypeLiteral(TypeLiteral {
             type_id,
@@ -298,10 +296,7 @@ pub fn expr_find_inner(
                     .inspect(|payload| expr_find!(payload));
             }
         }
-        Expr::Index(Index { expr, index }) => {
-            expr_find!(expr);
-            expr_find!(index)
-        }
+        Expr::Index(Index { expr, index }) => expr_find!(expr, index),
         Expr::Member(Member {
             type_id: _,     // Unresolved in HIR
             field_index: _, // Unresolved in HIR
@@ -311,10 +306,7 @@ pub fn expr_find_inner(
             expr_find!(expr);
             f(member.1, Id::Unresolved, false)
         }
-        Expr::Range(Range { start, end }) => {
-            expr_find!(start);
-            expr_find!(end)
-        }
+        Expr::Range(Range { start, end }) => expr_find!(start, end),
         Expr::Var(id) => f(span, Id::Var((func_id, *id)), false),
         Expr::Global(id) => f(span, Id::Global(*id), false),
         Expr::VarRef(id) => f(span, Id::Var((func_id, *id)), false),
@@ -327,39 +319,23 @@ pub fn expr_find_inner(
         Expr::Copy(expr) => expr_find_inner(func_id, (expr, span), f),
         Expr::Builtin(builtin) => match builtin {
             // TODO: call f with Id::Print and other builtins
-            Builtin::Print { args } => args.iter().for_each(|expr| expr_find!(expr)),
+            Builtin::Print { args } => expr_find!(each args),
             Builtin::Len { collection } => expr_find!(collection),
-            Builtin::Contains { collection, key } => {
-                expr_find!(collection);
-                expr_find!(key)
-            }
-            Builtin::Push { list, value } => {
-                expr_find!(list);
-                expr_find!(value)
-            }
-            Builtin::RemoveAt { list, index } => {
-                expr_find!(list);
-                expr_find!(index)
-            }
+            Builtin::Contains { collection, key } => expr_find!(collection, key),
+            Builtin::Push { list, value } => expr_find!(list, value),
+            Builtin::RemoveAt { list, index } => expr_find!(list, index),
             Builtin::ProjectDir | Builtin::CType(_) => {}
             Builtin::ToC { value, c_type: _ } => expr_find!(value),
             Builtin::FromC { value, c_type: _ } => expr_find!(value),
+            Builtin::CGetField { value, field_index } => expr_find!(value, field_index),
             Builtin::DllOpen { path } => expr_find!(path),
             Builtin::DllGetFunc {
                 dll,
                 name,
                 arg_types,
                 return_type,
-            } => {
-                expr_find!(dll);
-                expr_find!(name);
-                expr_find!(arg_types);
-                expr_find!(return_type)
-            }
-            Builtin::DllCall { dll_func, arg_list } => {
-                expr_find!(dll_func);
-                expr_find!(arg_list)
-            }
+            } => expr_find!(dll, name, arg_types, return_type),
+            Builtin::DllCall { dll_func, arg_list } => expr_find!(dll_func, arg_list),
         },
         Expr::Unknown => {}
     }

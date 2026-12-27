@@ -21,7 +21,7 @@ mod display;
 
 pub struct Mir {
     pub types: Vec<TypeInfo>,
-    // The last function is the %start function, so the entrypoint of the program.
+    /// The last function is the %start function, so the entrypoint of the program.
     pub funcs: Vec<Func>,
     pub num_globals: usize,
 }
@@ -164,7 +164,8 @@ pub enum Op {
         expr: LocalId,
         index: LocalId,
     },
-    Type {
+    /// Combined enum+struct type.
+    EnumStruct {
         type_id: TypeId,
         variant: Option<Variant>,
         fields: Vec<LocalId>,
@@ -216,6 +217,10 @@ pub enum Op {
     FromC {
         value: LocalId,
         c_type: CType,
+    },
+    CGetField {
+        value: LocalId,
+        field_index: LocalId,
     },
     DllOpen {
         path: LocalId,
@@ -726,7 +731,7 @@ impl Constructor {
                     .map(|field| self.map_expr(&field.value.0, New, builder))
                     .collect();
                 builder.push_op(
-                    Op::Type {
+                    Op::EnumStruct {
                         type_id: *type_id,
                         variant,
                         fields,
@@ -792,14 +797,18 @@ impl Constructor {
                     thir::Builtin::ProjectDir => Op::ProjectDir {
                         path: self.project_dir.clone(),
                     },
-                    thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(*c_type)),
+                    thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(c_type.clone())),
                     thir::Builtin::ToC { value, c_type } => Op::ToC {
                         value: map(value),
-                        c_type: *c_type,
+                        c_type: c_type.clone(),
                     },
                     thir::Builtin::FromC { value, c_type } => Op::FromC {
                         value: map(value),
-                        c_type: *c_type,
+                        c_type: c_type.clone(),
+                    },
+                    thir::Builtin::CGetField { value, field_index } => Op::CGetField {
+                        value: map(value),
+                        field_index: map(field_index),
                     },
                     thir::Builtin::DllOpen { path } => Op::DllOpen { path: map(path) },
                     thir::Builtin::DllGetFunc {

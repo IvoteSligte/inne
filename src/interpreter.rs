@@ -1,4 +1,8 @@
-use crate::{Mir, ffi::CValue, mir::*};
+use crate::{
+    Mir,
+    ffi::{CValue, GetFieldError},
+    mir::*,
+};
 
 pub mod value;
 
@@ -326,11 +330,11 @@ impl<'ir> Interpreter<'ir> {
                 },
                 _ => unreachable!(),
             },
-            Op::Type {
+            Op::EnumStruct {
                 type_id,
                 variant,
                 fields,
-            } => Value::new_type(value::Type {
+            } => Value::new_enum_struct(value::EnumStruct {
                 type_id: *type_id,
                 variant: variant
                     .as_ref()
@@ -345,7 +349,7 @@ impl<'ir> Interpreter<'ir> {
             })
             .into(),
             Op::Member { expr, field_index } => match self.get_local(*expr) {
-                Value::Type(ptr) => ValueOrPtr::FieldPtr {
+                Value::EnumStruct(ptr) => ValueOrPtr::FieldPtr {
                     ptr: ptr.clone(),
                     field_index: *field_index,
                 },
@@ -355,7 +359,7 @@ impl<'ir> Interpreter<'ir> {
                 expr,
                 variant_index,
             } => match self.get_local(*expr) {
-                Value::Type(ptr) => {
+                Value::EnumStruct(ptr) => {
                     let value = ptr.borrow();
                     let variant = value.variant.as_ref().unwrap();
                     Value::Bool(variant.index == *variant_index).into()
@@ -363,7 +367,7 @@ impl<'ir> Interpreter<'ir> {
                 _ => unreachable!(),
             },
             Op::GetPayload(expr) => match self.get_local(*expr) {
-                Value::Type(ptr) => ptr
+                Value::EnumStruct(ptr) => ptr
                     .borrow()
                     .variant
                     .as_ref()
@@ -380,7 +384,7 @@ impl<'ir> Interpreter<'ir> {
                 field_index,
             } => ValueOrPtr::FieldPtr {
                 ptr: match self.get_local(*r#struct) {
-                    Value::Type(ptr) => ptr.clone(),
+                    Value::EnumStruct(ptr) => ptr.clone(),
                     _ => unreachable!(),
                 },
                 field_index: *field_index,
@@ -411,7 +415,7 @@ impl<'ir> Interpreter<'ir> {
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
             Op::ToC { value, c_type } => {
                 let value = self.get_local(*value);
-                Value::CValue(self.value_to_c_value(value, *c_type)).into()
+                Value::CValue(self.value_to_c_value(value, c_type)).into()
             }
             Op::FromC { value, c_type: _ } => {
                 let Value::CValue(c_value) = self.get_local(*value) else {
@@ -436,8 +440,35 @@ impl<'ir> Interpreter<'ir> {
                         Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
                     },
                     CValue::Void(()) => Value::Nothing,
+                    CValue::Struct { .. } => unreachable!(),
                 }
                 .into()
+            }
+            Op::CGetField { value, field_index } => {
+                let Value::CValue(c_value) = self.get_local(*value) else {
+                    unreachable!()
+                };
+                let Value::Int(field_index) = self.get_local(*field_index) else {
+                    unreachable!()
+                };
+                let Ok(field_index) = i64::try_into(*field_index) else {
+                    // TODO: Inne-native panic
+                    panic!("Field index '{}' is out of bounds", field_index);
+                };
+                match c_value.get_field(field_index) {
+                    Ok(_) => todo!(),
+                    Err(GetFieldError::IndexOutOfBounds { num_fields }) => {
+                        // TODO: Inne-native panic
+                        panic!(
+                            "Field index '{}' is out of bounds for type with {} fields",
+                            field_index, num_fields
+                        );
+                    }
+                    Err(GetFieldError::NotAStruct { c_type }) => {
+                        // TODO: Inne-native panic
+                        panic!("Called 'c_get_field' on non-struct type '{c_type}'")
+                    }
+                }
             }
             // SAFETY: The safety is up to the end user's system.
             //     Since the caller cannot change much about the safety, the function is not marked as unsafe.
@@ -490,7 +521,7 @@ impl<'ir> Interpreter<'ir> {
                 let arg_types = arg_types.iter().map(|value| match value {
                     // TODO: Inne-native panic or error
                     Value::CType(CType::Void) => panic!("Cannot use 'void' as argument type"),
-                    Value::CType(c_type) => *c_type,
+                    Value::CType(c_type) => c_type,
                     _ => unreachable!(),
                 });
                 // SAFETY: The safety is up to the end user.
@@ -509,7 +540,7 @@ impl<'ir> Interpreter<'ir> {
                         symbol.try_as_raw_ptr().unwrap(),
                         name,
                         arg_types,
-                        *return_type,
+                        return_type.clone(),
                     )))
                     .into()
                 }
@@ -555,8 +586,11 @@ impl<'ir> Interpreter<'ir> {
         // Pop stack frame.
         self.frame_start = prev_frame_start;
         self.frame_end = prev_frame_end;
+        // Drop stack values in reverse so that objects created later are dropped first,
+        // which tends to be what people expect.
         self.stack[self.frame_end..]
             .iter_mut()
+            .rev()
             .for_each(|item| *item = NOTHING);
     }
 
@@ -648,7 +682,7 @@ impl<'ir> Interpreter<'ir> {
                 }
                 write!(f, "}}")
             }
-            Value::Type(ptr) => {
+            Value::EnumStruct(ptr) => {
                 let value = ptr.borrow();
                 let TypeInfo {
                     name,
@@ -752,7 +786,7 @@ impl<'ir> Interpreter<'ir> {
             Value::Bool(bool) => Value::Bool(*bool),
             Value::Char(char) => Value::Char(*char),
             Value::CValue(c_value) => Value::CValue(c_value.clone()),
-            Value::CType(c_type) => Value::CType(*c_type),
+            Value::CType(c_type) => Value::CType(c_type.clone()),
             Value::List { ptr, is_string } => self.deepcopy_slice(&ptr.borrow(), *is_string),
             Value::Map(map) => Value::new_map(
                 (*map.borrow())
@@ -763,9 +797,9 @@ impl<'ir> Interpreter<'ir> {
                 start: *start,
                 end: *end,
             },
-            Value::Type(ptr) => {
+            Value::EnumStruct(ptr) => {
                 let value = ptr.borrow();
-                Value::new_type(value::Type {
+                Value::new_enum_struct(value::EnumStruct {
                     type_id: value.type_id,
                     fields: value
                         .fields
@@ -799,7 +833,7 @@ impl<'ir> Interpreter<'ir> {
         self.apply_to_value(value_or_ptr, Value::clone)
     }
 
-    fn value_to_c_value(&self, value: &Value, c_type: CType) -> CValue {
+    fn value_to_c_value(&self, value: &Value, c_type: &CType) -> CValue {
         match value {
             &Value::Int(int) => {
                 macro_rules! map_int {
@@ -821,7 +855,7 @@ impl<'ir> Interpreter<'ir> {
                 map_int!(Int, Uint, SizeT, UintPtrT, Int32T, Uint32T, Uint64T)
             }
             Value::Char(char) => {
-                debug_assert_eq!(c_type, CType::Char);
+                debug_assert_eq!(*c_type, CType::Char);
                 if !char.is_ascii() {
                     // TODO: Inne-native panic instead of compiler crash
                     panic!("The given character '{char}' must be ASCII");

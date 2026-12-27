@@ -110,7 +110,7 @@ impl Override<'_> {
                 }
                 self.block(body);
             }
-            Stmt::TypeDef(TypeDef {
+            Stmt::EnumStruct(EnumStruct {
                 name,
                 generics,
                 variants,
@@ -246,7 +246,7 @@ impl Override<'_> {
                 self.expr(&expr);
                 self.expr(&index);
             }
-            Expr::TypeLiteral(TypeLiteral {
+            Expr::EnumStructLiteral(EnumStructLiteral {
                 name,
                 variant,
                 fields,

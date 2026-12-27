@@ -366,7 +366,7 @@ impl<'tokens> Parser<'tokens> {
                 Item::Variant(variant) => variants.push(variant),
             }
         }
-        Some(Stmt::TypeDef(TypeDef {
+        Some(Stmt::EnumStruct(EnumStruct {
             name,
             generics,
             fields,
@@ -598,7 +598,7 @@ impl<'tokens> Parser<'tokens> {
             if variant.is_none() && fields.is_none() {
                 return None;
             }
-            Some(Expr::TypeLiteral(TypeLiteral {
+            Some(Expr::EnumStructLiteral(EnumStructLiteral {
                 name,
                 variant,
                 fields: fields.unwrap_or(Vec::new()),
