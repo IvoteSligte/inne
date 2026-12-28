@@ -965,12 +965,12 @@ impl<'hir> TypeChecker<'hir> {
             }
             Builtin::Len { collection } => {
                 // len(list/map) accepts 1 argument that is either a list or map type.
-                let collection = self.check_expr(collection, Immediate);
-                if !matches!(collection, Type::Map { .. } | Type::List(_)) {
+                let collection_type = self.check_expr(collection, Immediate);
+                if !matches!(collection_type, Type::Map { .. } | Type::List(_)) {
                     self.errors.add(
                         format!(
                             "'len' takes a list or map as argument, not '{}'",
-                            self.display(&collection)
+                            self.display(&collection_type)
                         ),
                         span,
                     );
@@ -980,44 +980,42 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Contains { collection, key } => {
                 // contains(list/map, value) accepts 2 arguments, where the first is either
                 // a list or map type and the second is its element or key type.
-                let collection_span = collection.1;
-                let key_span = key.1;
-                let collection = self.check_expr(collection, Immediate);
-                let key = self.check_expr(key, Immediate);
-                match collection {
+                let collection_type = self.check_expr(collection, Immediate);
+                let key_type = self.check_expr(key, Immediate);
+                match collection_type {
                     Type::Map {
                         key: collection_key,
                         value: _,
                     } => {
-                        if not_equal(&key, &collection_key) {
+                        if not_equal(&key_type, &collection_key) {
                             self.errors.add(
                                 format!(
                                     "The second argument of 'contains' must be '{}', the key type of the map, not '{}'",
                                     self.display(&collection_key),
-                                    self.display(&key),
+                                    self.display(&key_type),
                                 ),
-                                key_span,
+                                key.1,
                             );
                         }
                     }
                     Type::List(element) => {
-                        if not_equal(&key, &element) {
+                        if not_equal(&key_type, &element) {
                             self.errors.add(
                                 format!(
                                     "The second argument of 'contains' must be '{}', the element type of the list, not '{}'",
                                     self.display(&element),
-                                    self.display(&key),
+                                    self.display(&key_type),
                                 ),
-                                key_span,
+                                key.1,
                             );
                         }
                     }
                     _ => self.errors.add(
                         format!(
                             "The first argument of 'contains' must be a list or map, not '{}'",
-                            self.display(&collection)
+                            self.display(&collection_type)
                         ),
-                        collection_span,
+                        collection.1,
                     ),
                 }
                 Type::Bool
@@ -1025,29 +1023,27 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Push { list, value } => {
                 // push(list, value) accepts 2 arguments, where the first
                 // is a list type and the second is its element type.
-                let list_span = list.1;
-                let value_span = value.1;
-                let list = self.check_expr(list, Immediate);
-                let value = self.check_expr(value, Owned);
-                match list {
+                let list_type = self.check_expr(list, Immediate);
+                let value_type = self.check_expr(value, Owned);
+                match list_type {
                     Type::List(element) => {
-                        if not_equal(&value, &element) {
+                        if not_equal(&value_type, &element) {
                             self.errors.add(
                                 format!(
                                     "The second argument of 'push' must be '{}', the element type of the list, not '{}'",
                                     self.display(&element),
-                                    self.display(&value),
+                                    self.display(&value_type),
                                 ),
-                                value_span,
+                                value.1,
                             );
                         }
                     }
                     _ => self.errors.add(
                         format!(
                             "The first argument of 'push' must be a list, not '{}'",
-                            self.display(&list)
+                            self.display(&list_type)
                         ),
-                        list_span,
+                        list.1,
                     ),
                 }
                 Type::Nothing
@@ -1055,19 +1051,17 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::RemoveAt { list, index } => {
                 // remove_at(list, index) accepts 2 arguments, where the first
                 // is a list type and the second is Int.
-                let list_span = list.1;
-                let index_span = index.1;
-                let list = self.check_expr(list, ArgRef);
-                let index = self.check_expr(index, Owned);
-                match list {
+                let list_type = self.check_expr(list, ArgRef);
+                let index_type = self.check_expr(index, Owned);
+                match list_type {
                     Type::List(element) => {
-                        if not_equal(&index, &Type::Int) {
+                        if not_equal(&index_type, &Type::Int) {
                             self.errors.add(
                                 format!(
                                     "The second argument of 'remove_at' must be an 'Int' index, not '{}'",
-                                    self.display(&index),
+                                    self.display(&index_type),
                                 ),
-                                index_span,
+                                index.1,
                             );
                         }
                         *element
@@ -1076,91 +1070,117 @@ impl<'hir> TypeChecker<'hir> {
                         self.errors.add(
                             format!(
                                 "The first argument of 'push' must be a list, not '{}'",
-                                self.display(&list)
+                                self.display(&list_type)
                             ),
-                            list_span,
+                            list.1,
                         );
                         Type::UNKNOWN
                     }
                 }
             }
             Builtin::ProjectDir => Type::string(),
+            Builtin::ToChar(value) => {
+                let value_type = self.check_expr(value, Owned);
+                if not_equal(&value_type, &Type::Int) {
+                    self.errors.add(
+                        format!(
+                            "Only 'int' can be converted to 'char', but found '{}'",
+                            self.display(&value_type)
+                        ),
+                        value.1,
+                    );
+                }
+                Type::Int
+            }
+            Builtin::ToInt(value) => {
+                let value_type = self.check_expr(value, Owned);
+                if not_equal(&value_type, &Type::Char) {
+                    self.errors.add(
+                        format!(
+                            "Only 'char' can be converted to 'int', but found '{}'",
+                            self.display(&value_type)
+                        ),
+                        value.1,
+                    );
+                }
+                Type::Int
+            }
             Builtin::CType(_) => Type::CType,
             Builtin::CStructType { fields } => {
-                let fields_span = fields.1;
-                let fields = self.check_expr(fields, Owned);
-                let expected = Type::List(Box::new(Type::CType));
-                if not_equal(&fields, &expected) {
+                let fields_type = self.check_expr(fields, Owned);
+                let expected_type = Type::List(Box::new(Type::CType));
+                if not_equal(&fields_type, &expected_type) {
                     self.errors.add(
                         format!(
                             "Expected '{}', but found '{}'",
-                            self.display(&expected),
-                            self.display(&fields),
+                            self.display(&expected_type),
+                            self.display(&fields_type),
                         ),
-                        fields_span,
+                        fields.1,
                     )
                 }
                 Type::CType
             }
             Builtin::ToC { value, c_type } => {
-                let value_span = value.1;
-                let value = self.check_expr(value, Owned);
-                let expected = c_type.to_inne_type().unwrap();
-                if not_equal(&value, &expected) {
+                let value_type = self.check_expr(value, Owned);
+                let expected_type = c_type.to_inne_type().unwrap();
+                if not_equal(&value_type, &expected_type) {
                     self.errors.add(
                         format!(
                             "Expected type '{}', but found '{}'",
-                            self.display(&expected),
-                            self.display(&value)
+                            self.display(&expected_type),
+                            self.display(&value_type)
                         ),
-                        value_span,
+                        value.1,
                     );
                 }
                 Type::CValue
             }
             Builtin::FromC { value, c_type } => {
-                let value_span = value.1;
-                let value = self.check_expr(value, Owned);
-                if not_equal(&value, &Type::CValue) {
+                let value_type = self.check_expr(value, Owned);
+                if not_equal(&value_type, &Type::CValue) {
                     self.errors.add(
-                        format!("Expected 'c_value', but found '{}'", self.display(&value)),
-                        value_span,
+                        format!(
+                            "Expected 'c_value', but found '{}'",
+                            self.display(&value_type)
+                        ),
+                        value.1,
                     );
                 }
                 c_type.to_inne_type().unwrap()
             }
             Builtin::CGetField { value, field_index } => {
-                let value_span = value.1;
-                let field_index_span = field_index.1;
-                let value = self.check_expr(value, Immediate);
-                let field_index = self.check_expr(field_index, Owned);
-                if not_equal(&value, &Type::CValue) {
+                let value_type = self.check_expr(value, Immediate);
+                let field_index_type = self.check_expr(field_index, Owned);
+                if not_equal(&value_type, &Type::CValue) {
                     self.errors.add(
-                        format!("Expected 'c_value', but found '{}'", self.display(&value)),
-                        value_span,
+                        format!(
+                            "Expected 'c_value', but found '{}'",
+                            self.display(&value_type)
+                        ),
+                        value.1,
                     );
                 }
-                if not_equal(&field_index, &Type::Int) {
+                if not_equal(&field_index_type, &Type::Int) {
                     self.errors.add(
                         format!(
                             "The field index must be an 'int', but found '{}'",
-                            self.display(&field_index)
+                            self.display(&field_index_type)
                         ),
-                        field_index_span,
+                        field_index.1,
                     );
                 }
                 Type::CValue
             }
             Builtin::DllOpen { path } => {
-                let path_span = path.1;
-                let path = self.check_expr(path, Owned);
-                if not_equal(&path, &Type::string()) {
+                let path_type = self.check_expr(path, Owned);
+                if not_equal(&path_type, &Type::string()) {
                     self.errors.add(
                         format!(
                             "'dll_open' takes a string path, but found '{}'",
-                            self.display(&path)
+                            self.display(&path_type)
                         ),
-                        path_span,
+                        path.1,
                     );
                 }
                 Type::Dll
@@ -1171,74 +1191,68 @@ impl<'hir> TypeChecker<'hir> {
                 arg_types,
                 return_type,
             } => {
-                let dll_span = dll.1;
-                let name_span = name.1;
-                let arg_types_span = arg_types.1;
-                let return_type_span = return_type.1;
-                let dll = self.check_expr(dll, Owned);
-                let name = self.check_expr(name, Owned);
-                let arg_types = self.check_expr(arg_types, Owned);
-                let return_type = self.check_expr(return_type, Owned);
-                if not_equal(&dll, &Type::Dll) {
+                let dll_type = self.check_expr(dll, Owned);
+                let name_type = self.check_expr(name, Owned);
+                let arg_types_type = self.check_expr(arg_types, Owned);
+                let return_type_type = self.check_expr(return_type, Owned);
+                if not_equal(&dll_type, &Type::Dll) {
                     self.errors.add(
                         format!(
                             "'dll_get_function' takes a 'dll' as first argument, but found '{}'",
-                            self.display(&dll),
+                            self.display(&dll_type),
                         ),
-                        dll_span,
+                        dll.1,
                     );
                 }
-                if not_equal(&name, &Type::string()) {
+                if not_equal(&name_type, &Type::string()) {
                     self.errors.add(
                         format!(
                             "'dll_get_function' takes a 'string' function name as second argument, but found '{}'",
-                            self.display(&name),
+                            self.display(&name_type),
                         ),
-                        name_span,
+                        name.1,
                     );
                 }
-                if not_equal(&arg_types, &Type::List(Box::new(Type::CType))) {
+                if not_equal(&arg_types_type, &Type::List(Box::new(Type::CType))) {
                     self.errors.add(
                         format!(
                             "'dll_get_function' takes a list of 'c_type's as third argument, but found '{}',",
-                            self.display(&arg_types),
+                            self.display(&arg_types_type),
                         ),
-                        arg_types_span,
+                        arg_types.1,
                     );
                 }
-                if not_equal(&return_type, &Type::CType) {
+                if not_equal(&return_type_type, &Type::CType) {
                     self.errors.add(
                         format!(
                             "'dll_get_function' takes a 'c_type's as fourth argument, but found '{}',",
-                            self.display(&return_type),
+                            self.display(&return_type_type),
                         ),
-                        return_type_span,
+                        return_type.1,
                     );
                 }
                 Type::DllFunc
             }
             Builtin::DllCall { dll_func, arg_list } => {
                 // TODO: change Owned to Immediate where applicable here and above
-                let dll_func_span = dll_func.1;
-                let arg_list_span = arg_list.1;
-                let dll_func = self.check_expr(dll_func, Owned);
-                let arg_list = self.check_expr(arg_list, Owned);
-                if not_equal(&dll_func, &Type::DllFunc) {
+                let dll_func_type = self.check_expr(dll_func, Owned);
+                let arg_list_type = self.check_expr(arg_list, Owned);
+                if not_equal(&dll_func_type, &Type::DllFunc) {
                     self.errors.add(
                         format!(
                             "'dll_call' takes a 'dll_func' as first argument, but found '{}'",
-                            self.display(&dll_func)
+                            self.display(&dll_func_type)
                         ),
-                        dll_func_span,
+                        dll_func.1,
                     );
                 }
-                if not_equal(&arg_list, &Type::List(Box::new(Type::CValue))) {
+                if not_equal(&arg_list_type, &Type::List(Box::new(Type::CValue))) {
                     self.errors.add(
                         format!(
                             "'dll_call' takes a list of 'c_value's as second argument, but found '{}'",
-                            self.display(&arg_list),
+                            self.display(&arg_list_type),
                         ),
-                        arg_list_span,
+                        arg_list.1,
                     );
                 }
                 Type::CValue

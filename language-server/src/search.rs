@@ -337,6 +337,7 @@ pub fn expr_find_inner(
                 return_type,
             } => expr_find!(dll, name, arg_types, return_type),
             Builtin::DllCall { dll_func, arg_list } => expr_find!(dll_func, arg_list),
+            Builtin::ToChar(value) | Builtin::ToInt(value) => expr_find!(value),
         },
         Expr::Unknown => {}
     }

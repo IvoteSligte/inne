@@ -18,11 +18,11 @@ impl std::fmt::Display for Display<&Type> {
             Type::Range => "range",
             Type::Ref(value) => return write!(f, "ref {}", Display(value.as_ref())),
             Type::List(element) if **element == Type::Char => "string",
-            Type::List(element) => return write!(f, "List<{}>", Display(element.as_ref())),
+            Type::List(element) => return write!(f, "list<{}>", Display(element.as_ref())),
             Type::Map { key, value } => {
                 return write!(
                     f,
-                    "Map<{}, {}>",
+                    "map<{}, {}>",
                     Display(key.as_ref()),
                     Display(value.as_ref())
                 );
@@ -263,22 +263,26 @@ impl std::fmt::Display for Expr {
                 unreachable!("VarRef, Deref, and Copy are only generated in the Typed-HIR stage.")
             }
             Expr::Builtin(builtin) => match builtin {
-                Builtin::Print { args } => write_call(f, "Print", args),
-                Builtin::Len { collection } => write_call(f, "Len", [&**collection]),
+                Builtin::Print { args } => write_call(f, "print", args),
+                Builtin::Len { collection } => write_call(f, "len", [&**collection]),
                 Builtin::Contains { collection, key } => {
-                    write_call(f, "Contains", [&**collection, &**key])
+                    write_call(f, "contains", [&**collection, &**key])
                 }
-                Builtin::Push { list, value } => write_call(f, "Push", [&**list, &**value]),
-                Builtin::RemoveAt { list, index } => write_call(f, "RemoveAt", [&**list, &**index]),
+                Builtin::Push { list, value } => write_call(f, "push", [&**list, &**value]),
+                Builtin::RemoveAt { list, index } => {
+                    write_call(f, "remove_at", [&**list, &**index])
+                }
                 Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
+                Builtin::ToChar(value) => write!(f, "to_char({})", value.0),
+                Builtin::ToInt(value) => write!(f, "to_int({})", value.0),
                 Builtin::CType(c_type) => write!(f, "c_type:{c_type}"),
                 Builtin::CStructType { fields } => write!(f, "c_type:_struct({})", fields.0),
-                Builtin::ToC { value, c_type } => write!(f, "ToC({}, {c_type})", value.0),
-                Builtin::FromC { value, c_type } => write!(f, "FromC({}, {c_type})", value.0),
+                Builtin::ToC { value, c_type } => write!(f, "to_c({}, {c_type})", value.0),
+                Builtin::FromC { value, c_type } => write!(f, "from_c({}, {c_type})", value.0),
                 Builtin::CGetField { value, field_index } => {
-                    write!(f, "CGetField({}, {})", value.0, field_index.0)
+                    write!(f, "c_get_field({}, {})", value.0, field_index.0)
                 }
-                Builtin::DllOpen { path } => write!(f, "OpenDll({})", path.0),
+                Builtin::DllOpen { path } => write!(f, "dll_open({})", path.0),
                 Builtin::DllGetFunc {
                     dll,
                     name,
@@ -287,12 +291,12 @@ impl std::fmt::Display for Expr {
                 } => {
                     write!(
                         f,
-                        "DllGetFunc({}, {}, {}, {})",
+                        "dll_get_func({}, {}, {}, {})",
                         dll.0, name.0, arg_types.0, return_type.0
                     )
                 }
                 Builtin::DllCall { dll_func, arg_list } => {
-                    write!(f, "DllCall({}, {})", dll_func.0, arg_list.0)
+                    write!(f, "dll_call({}, {})", dll_func.0, arg_list.0)
                 }
             },
             Expr::Unknown => f.write_str("<unknown>"),

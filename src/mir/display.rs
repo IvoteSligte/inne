@@ -243,6 +243,8 @@ impl std::fmt::Display for Stmt {
             Deref(expr) => write!(f, "Deref(_{expr})"),
             Global(id) => write!(f, "g_{id}"),
             ProjectDir { path } => write!(f, "ProjectDir({path:?})"),
+            ToChar(id) => write!(f, "ToChar(_{id})"),
+            ToInt(id) => write!(f, "ToInt(_{id})"),
             ToC { value, c_type } => write!(f, "ToC(_{value}, {c_type})"),
             FromC { value, c_type } => write!(f, "FromC(_{value}, {c_type})"),
             DllOpen { path } => write!(f, "OpenDll(_{path})"),

@@ -4,6 +4,8 @@ use crate::{
     mir::*,
 };
 
+// TODO: Inne-native panics, so that the user actually gets a stack trace and the compiler doesn't crash.
+
 pub mod value;
 
 use value::{Dll, DllFunc, Int, Value, ValueOrPtr};
@@ -115,10 +117,10 @@ impl<'ir> Interpreter<'ir> {
     fn run_stmt(&mut self, stmt: &Stmt) {
         // TODO: arithmetic overflow checks
         let value_or_ptr: ValueOrPtr = match &stmt.op {
-            &Op::Assign { target, value } => {
-                let value = self.get_local(value).clone();
+            Op::Assign { target, value } => {
+                let value = self.get_local(*value).clone();
                 // TODO: out-of-bounds checks
-                match self.get_local_or_ptr(target) {
+                match self.get_local_or_ptr(*target) {
                     &ValueOrPtr::Ptr(abs_id) => self.stack[abs_id] = value.into(),
                     ValueOrPtr::FieldPtr { ptr, field_index } => {
                         ptr.borrow_mut().fields[*field_index] = value;
@@ -131,50 +133,50 @@ impl<'ir> Interpreter<'ir> {
                 };
                 NOTHING
             }
-            &Op::AssignToGlobal { target, value } => {
-                let value = self.get_local(value).clone();
+            Op::AssignToGlobal { target, value } => {
+                let value = self.get_local(*value).clone();
                 debug_assert!(self.frame_start > target.get());
                 self.stack[target.get()] = value.into();
                 NOTHING
             }
-            &Op::Add(binary) => self.int_op(binary, |l, r| l + r),
-            &Op::Sub(binary) => self.int_op(binary, |l, r| l - r),
-            &Op::Mul(binary) => self.int_op(binary, |l, r| l * r),
-            &Op::Div(binary) => self.int_op(binary, |l, r| l / r),
-            &Op::Mod(binary) => self.int_op(binary, |l, r| l % r),
-            &Op::Lt(binary) => self.cmp_op(binary, |l, r| l < r),
-            &Op::Leq(binary) => self.cmp_op(binary, |l, r| l <= r),
-            &Op::Gt(binary) => self.cmp_op(binary, |l, r| l > r),
-            &Op::Geq(binary) => self.cmp_op(binary, |l, r| l >= r),
-            &Op::Eq(Binary { left, right }) => {
-                let left = self.get_local(left);
-                let right = self.get_local(right);
+            Op::Add(binary) => self.int_op(*binary, |l, r| l + r),
+            Op::Sub(binary) => self.int_op(*binary, |l, r| l - r),
+            Op::Mul(binary) => self.int_op(*binary, |l, r| l * r),
+            Op::Div(binary) => self.int_op(*binary, |l, r| l / r),
+            Op::Mod(binary) => self.int_op(*binary, |l, r| l % r),
+            Op::Lt(binary) => self.cmp_op(*binary, |l, r| l < r),
+            Op::Leq(binary) => self.cmp_op(*binary, |l, r| l <= r),
+            Op::Gt(binary) => self.cmp_op(*binary, |l, r| l > r),
+            Op::Geq(binary) => self.cmp_op(*binary, |l, r| l >= r),
+            Op::Eq(Binary { left, right }) => {
+                let left = self.get_local(*left);
+                let right = self.get_local(*right);
                 debug_assert_eq!(discriminant(left), discriminant(right));
                 Value::Bool(left == right).into()
             }
-            &Op::Neq(Binary { left, right }) => {
-                let left = self.get_local(left);
-                let right = self.get_local(right);
+            Op::Neq(Binary { left, right }) => {
+                let left = self.get_local(*left);
+                let right = self.get_local(*right);
                 debug_assert_eq!(discriminant(left), discriminant(right));
                 Value::Bool(left != right).into()
             }
-            &Op::And(Binary { left, right }) => {
-                match (self.get_local(left), self.get_local(right)) {
+            Op::And(Binary { left, right }) => {
+                match (self.get_local(*left), self.get_local(*right)) {
                     (&Value::Bool(left), &Value::Bool(right)) => Value::Bool(left && right).into(),
                     _ => unreachable!(),
                 }
             }
-            &Op::Or(Binary { left, right }) => {
-                match (self.get_local(left), self.get_local(right)) {
+            Op::Or(Binary { left, right }) => {
+                match (self.get_local(*left), self.get_local(*right)) {
                     (&Value::Bool(left), &Value::Bool(right)) => Value::Bool(left || right).into(),
                     _ => unreachable!(),
                 }
             }
-            &Op::Neg(value) => match self.get_local(value) {
+            Op::Neg(value) => match self.get_local(*value) {
                 Value::Int(int) => Value::Int(-int).into(),
                 _ => unreachable!(),
             },
-            &Op::Not(value) => match self.get_local(value) {
+            Op::Not(value) => match self.get_local(*value) {
                 Value::Bool(bool) => Value::Bool(!bool).into(),
                 _ => unreachable!(),
             },
@@ -254,13 +256,13 @@ impl<'ir> Interpreter<'ir> {
                 }
                 Value::new_string(out.chars()).into()
             }
-            &Op::Range { start, end } => match (self.get_local(start), self.get_local(end)) {
+            Op::Range { start, end } => match (self.get_local(*start), self.get_local(*end)) {
                 (&Value::Int(start), &Value::Int(end)) => Value::Range { start, end }.into(),
                 _ => unreachable!(),
             },
             // TODO: this should (deep)copy the original list/map, because shooting yourself
             // in the foot by modifying the original collection is way too easy
-            &Op::IntoIter(iter) => match self.get_local(iter) {
+            Op::IntoIter(iter) => match self.get_local(*iter) {
                 &Value::Range { start, end } => Value::Range { start, end }.into(),
                 Value::List { ptr, is_string: _ } => ValueOrPtr::ListIter {
                     ptr: ptr.clone(),
@@ -271,14 +273,14 @@ impl<'ir> Interpreter<'ir> {
                 }
                 _ => unreachable!(),
             },
-            &Op::Next { target, iter } => {
-                let is_not_empty = match self.get_local_or_ptr_mut(iter) {
+            Op::Next { target, iter } => {
+                let is_not_empty = match self.get_local_or_ptr_mut(*iter) {
                     ValueOrPtr::Value(Value::Range { start, end }) => {
                         let is_not_empty = *start < *end;
                         if is_not_empty {
                             let value = *start;
                             *start += 1;
-                            self.set_local(target, Value::Int(value));
+                            self.set_local(*target, Value::Int(value));
                         }
                         is_not_empty
                     }
@@ -287,7 +289,7 @@ impl<'ir> Interpreter<'ir> {
                         if is_not_empty {
                             let value = ptr.borrow()[*index].clone();
                             *index += 1;
-                            self.set_local(target, value);
+                            self.set_local(*target, value);
                         }
                         is_not_empty
                     }
@@ -295,7 +297,7 @@ impl<'ir> Interpreter<'ir> {
                         let maybe_key = iter.0.next();
                         let is_not_empty = maybe_key.is_some();
                         if let Some(key) = maybe_key {
-                            self.set_local(target, key);
+                            self.set_local(*target, key);
                         }
                         is_not_empty
                     }
@@ -317,7 +319,7 @@ impl<'ir> Interpreter<'ir> {
                 )
             }))
             .into(),
-            &Op::Index { expr, index } => match (self.get_local(expr), self.get_local(index)) {
+            Op::Index { expr, index } => match (self.get_local(*expr), self.get_local(*index)) {
                 // TODO: out-of-bounds checks
                 (Value::List { ptr, .. }, &Value::Int(i)) => ValueOrPtr::ListIndexPtr {
                     ptr: ptr.clone(),
@@ -413,6 +415,24 @@ impl<'ir> Interpreter<'ir> {
                 _ => unreachable!(),
             },
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
+            Op::ToChar(local_id) => {
+                let &Value::Int(int) = self.get_local(*local_id) else {
+                    unreachable!()
+                };
+                let Ok(u32) = int.try_into() else {
+                    panic!("Cannot convert out-of-bounds int '{int}' to 'char'");
+                };
+                let Some(char) = char::from_u32(u32) else {
+                    panic!("Integer '{u32}' is not a valid char.");
+                };
+                Value::Char(char).into()
+            }
+            Op::ToInt(local_id) => {
+                let &Value::Char(char) = self.get_local(*local_id) else {
+                    unreachable!()
+                };
+                Value::Int(Int::from(char as u32)).into()
+            }
             Op::ToC { value, c_type } => {
                 let value = self.get_local(*value);
                 Value::CValue(self.value_to_c_value(value, c_type)).into()
