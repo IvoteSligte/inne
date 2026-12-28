@@ -274,7 +274,7 @@ pub fn expr_find_inner(
         Expr::Map(Map { pairs }) => pairs.iter().for_each(|Pair { key, value }| {
             expr_find!(key, value);
         }),
-        Expr::TypeLiteral(TypeLiteral {
+        Expr::EnumStructLiteral(EnumStructLiteral {
             type_id,
             name,
             variant,
@@ -328,6 +328,7 @@ pub fn expr_find_inner(
             Builtin::ToC { value, c_type: _ } => expr_find!(value),
             Builtin::FromC { value, c_type: _ } => expr_find!(value),
             Builtin::CGetField { value, field_index } => expr_find!(value, field_index),
+            Builtin::CStructType { fields } => expr_find!(fields),
             Builtin::DllOpen { path } => expr_find!(path),
             Builtin::DllGetFunc {
                 dll,

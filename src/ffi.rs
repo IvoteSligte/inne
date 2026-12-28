@@ -147,6 +147,10 @@ def_c_type! {
     Uint: std::ffi::c_uint = "uint",
     SizeT: usize = "size_t",
     UintPtrT: usize = "uintptr_t",
+    Int8T: i8 = "int8_t",
+    Uint8T: u8 = "uint8_t",
+    Int16T: i16 = "int16_t",
+    Uint16T: u16 = "uint16_t",
     Int32T: i32 = "int32_t",
     Uint32T: u32 = "uint32_t",
     Int64T: i64 = "int64_t",
@@ -161,6 +165,10 @@ impl CType {
             CType::Int
             | CType::Uint
             | CType::SizeT
+            | CType::Int8T
+            | CType::Uint8T
+            | CType::Int16T
+            | CType::Uint16T
             | CType::Int32T
             | CType::Uint32T
             | CType::Int64T
@@ -178,6 +186,10 @@ impl CType {
             CType::Uint => libffi::Type::c_uint(),
             CType::SizeT => libffi::Type::usize(),
             CType::UintPtrT => libffi::Type::pointer(),
+            CType::Int8T => libffi::Type::i8(),
+            CType::Uint8T => libffi::Type::u8(),
+            CType::Int16T => libffi::Type::i16(),
+            CType::Uint16T => libffi::Type::u16(),
             CType::Int32T => libffi::Type::i32(),
             CType::Uint32T => libffi::Type::u32(),
             CType::Int64T => libffi::Type::i64(),

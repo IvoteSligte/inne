@@ -2,10 +2,10 @@ use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
     Assign, AssignOp, Binary, BinaryOp, Block, Builtin, CType, Call, Choice, EmptyList, EmptyMap,
-    Expr, Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId, FuncSignature, GenericId,
-    Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map, Match, MatchArm, Member, Name,
-    Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef, TypeId, TypeLiteral, Unary,
-    UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
+    EnumStructLiteral, Expr, Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId,
+    FuncSignature, GenericId, Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map,
+    Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef,
+    TypeId, Unary, UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
 };
 
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, mir};
@@ -485,7 +485,7 @@ impl<'hir> TypeChecker<'hir> {
                 }
                 Type::Range
             }
-            Expr::TypeLiteral(TypeLiteral {
+            Expr::EnumStructLiteral(EnumStructLiteral {
                 type_id,
                 name: _,
                 variant,
@@ -499,14 +499,14 @@ impl<'hir> TypeChecker<'hir> {
                     let field_type = self.check_expr(&mut field.value, Owned);
                     if does_not_conform_to(&field_type, &struct_field.r#type.0) {
                         self.errors.add(
-                                format!(
-                                    "The field '{}' has type '{}', but the provided value has type '{}'",
-                                    struct_field.name.0,
-                                    self.display_with_generics(&struct_field.r#type.0, &type_def.generics),
-                                    self.display(&field_type),
-                                ),
-                                field.value.1,
-                            );
+                            format!(
+                                "The field '{}' has type '{}', but the provided value has type '{}'",
+                                struct_field.name.0,
+                                self.display_with_generics(&struct_field.r#type.0, &type_def.generics),
+                                self.display(&field_type),
+                            ),
+                            field.value.1,
+                        );
                     } else if !type_def.generics.is_empty() {
                         extract_generic_constraints(
                             &field_type,
@@ -773,7 +773,8 @@ impl<'hir> TypeChecker<'hir> {
             if not_equal(&first_element_type, &element_type) {
                 self.errors.add_with_context(
                     format!(
-                        "All elements of a list should have the same type, but this one has type '{}'",
+                        "All elements should have the same type (expected '{}'), but this one has type '{}'",
+                        self.display(&first_element_type),
                         self.display(&element_type)
                     ),
                     element.1,
@@ -1085,6 +1086,22 @@ impl<'hir> TypeChecker<'hir> {
             }
             Builtin::ProjectDir => Type::string(),
             Builtin::CType(_) => Type::CType,
+            Builtin::CStructType { fields } => {
+                let fields_span = fields.1;
+                let fields = self.check_expr(fields, Owned);
+                let expected = Type::List(Box::new(Type::CType));
+                if not_equal(&fields, &expected) {
+                    self.errors.add(
+                        format!(
+                            "Expected '{}', but found '{}'",
+                            self.display(&expected),
+                            self.display(&fields),
+                        ),
+                        fields_span,
+                    )
+                }
+                Type::CType
+            }
             Builtin::ToC { value, c_type } => {
                 let value_span = value.1;
                 let value = self.check_expr(value, Owned);
@@ -1132,7 +1149,7 @@ impl<'hir> TypeChecker<'hir> {
                         field_index_span,
                     );
                 }
-                Type::CType
+                Type::CValue
             }
             Builtin::DllOpen { path } => {
                 let path_span = path.1;

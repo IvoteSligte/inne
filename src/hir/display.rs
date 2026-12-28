@@ -229,7 +229,7 @@ impl std::fmt::Display for Expr {
             Expr::Bool(bool) => write!(f, "{bool}"),
             Expr::String(string) => write!(f, "{string:?}"),
             Expr::Char(char) => write!(f, "{char:?}"),
-            Expr::TypeLiteral(TypeLiteral {
+            Expr::EnumStructLiteral(EnumStructLiteral {
                 type_id,
                 name,
                 variant,
@@ -272,8 +272,12 @@ impl std::fmt::Display for Expr {
                 Builtin::RemoveAt { list, index } => write_call(f, "RemoveAt", [&**list, &**index]),
                 Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
                 Builtin::CType(c_type) => write!(f, "c_type:{c_type}"),
+                Builtin::CStructType { fields } => write!(f, "c_type:_struct({})", fields.0),
                 Builtin::ToC { value, c_type } => write!(f, "ToC({}, {c_type})", value.0),
                 Builtin::FromC { value, c_type } => write!(f, "FromC({}, {c_type})", value.0),
+                Builtin::CGetField { value, field_index } => {
+                    write!(f, "CGetField({}, {})", value.0, field_index.0)
+                }
                 Builtin::DllOpen { path } => write!(f, "OpenDll({})", path.0),
                 Builtin::DllGetFunc {
                     dll,
@@ -289,9 +293,6 @@ impl std::fmt::Display for Expr {
                 }
                 Builtin::DllCall { dll_func, arg_list } => {
                     write!(f, "DllCall({}, {})", dll_func.0, arg_list.0)
-                }
-                Builtin::CGetField { value, field_index } => {
-                    write!(f, "CGetField({}, {})", value.0, field_index.0)
                 }
             },
             Expr::Unknown => f.write_str("<unknown>"),

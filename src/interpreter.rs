@@ -1,6 +1,6 @@
 use crate::{
     Mir,
-    ffi::{CValue, GetFieldError},
+    ffi::{CStructType, CValue, GetFieldError},
     mir::*,
 };
 
@@ -425,17 +425,19 @@ impl<'ir> Interpreter<'ir> {
                     // C characters fit in u8.
                     CValue::Char(c_char) => Value::Char(char::from(*c_char as u8)),
                     CValue::Int(c_int) => Value::Int(*c_int as _),
-                    CValue::Uint(c_uint) => Value::Int(*c_uint as _),
-                    CValue::SizeT(c_usize) | CValue::UintPtrT(c_usize) => {
-                        match Int::try_from(*c_usize) {
-                            Ok(int) => Value::Int(int),
-                            Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
-                        }
-                    }
-                    CValue::Int32T(c_i32) => Value::Int(*c_i32 as _),
-                    CValue::Uint32T(c_u32) => Value::Int(*c_u32 as _),
-                    CValue::Int64T(c_i64) => Value::Int(*c_i64),
-                    CValue::Uint64T(c_u64) => match Int::try_from(*c_u64) {
+                    CValue::Uint(c_int) => Value::Int(*c_int as _),
+                    CValue::SizeT(c_int) | CValue::UintPtrT(c_int) => match Int::try_from(*c_int) {
+                        Ok(int) => Value::Int(int),
+                        Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
+                    },
+                    CValue::Int8T(c_int) => Value::Int(*c_int as _),
+                    CValue::Uint8T(c_int) => Value::Int(*c_int as _),
+                    CValue::Int16T(c_int) => Value::Int(*c_int as _),
+                    CValue::Uint16T(c_int) => Value::Int(*c_int as _),
+                    CValue::Int32T(c_int) => Value::Int(*c_int as _),
+                    CValue::Uint32T(c_int) => Value::Int(*c_int as _),
+                    CValue::Int64T(c_int) => Value::Int(*c_int),
+                    CValue::Uint64T(c_int) => match Int::try_from(*c_int) {
                         Ok(int) => Value::Int(int),
                         Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
                     },
@@ -469,6 +471,26 @@ impl<'ir> Interpreter<'ir> {
                         panic!("Called 'c_get_field' on non-struct type '{c_type}'")
                     }
                 }
+            }
+            Op::CStructType { fields } => {
+                let Value::List {
+                    ptr,
+                    is_string: false,
+                } = self.get_local(*fields)
+                else {
+                    unreachable!()
+                };
+                let fields = ptr
+                    .borrow()
+                    .iter()
+                    .map(|value| {
+                        let Value::CType(field_type) = value else {
+                            unreachable!()
+                        };
+                        field_type.clone()
+                    })
+                    .collect();
+                Value::CType(CType::Struct(CStructType::new(fields))).into()
             }
             // SAFETY: The safety is up to the end user's system.
             //     Since the caller cannot change much about the safety, the function is not marked as unsafe.

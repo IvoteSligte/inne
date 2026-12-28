@@ -301,7 +301,7 @@ pub enum Expr {
     List(List),
     EmptyMap(EmptyMap),
     Map(Map),
-    TypeLiteral(TypeLiteral),
+    EnumStructLiteral(EnumStructLiteral),
     Index(Index),
     Member(Member),
     Range(Range),
@@ -381,6 +381,9 @@ pub enum Builtin {
         c_type: CType,
     },
     CType(CType),
+    CStructType {
+        fields: Box<SpannedExpr>,
+    },
     DllOpen {
         path: Box<SpannedExpr>,
     },
@@ -424,7 +427,7 @@ pub struct Map {
 }
 
 #[derive(Debug, Clone)]
-pub struct TypeLiteral {
+pub struct EnumStructLiteral {
     pub type_id: TypeId,
     pub name: Name,
     pub variant: Option<VariantLiteral>,
@@ -1594,7 +1597,7 @@ impl<'ast> Constructor<'ast> {
                                 }
                             }
                         });
-                        Expr::TypeLiteral(TypeLiteral {
+                        Expr::EnumStructLiteral(EnumStructLiteral {
                             type_id,
                             name: *name,
                             variant,
@@ -1609,7 +1612,20 @@ impl<'ast> Constructor<'ast> {
                             .map(|variant| {
                                 variant.name.0.with(|variant_name_str| {
                                     match CType::try_from(variant_name_str) {
+                                        // c_type:int, c_type:uint32_t, etc
                                         Ok(c_type) => Expr::Builtin(Builtin::CType(c_type)),
+
+                                        // c_type:_struct([c_type:size_t, c_type:uintptr_t]), etc
+                                        Err(()) if variant_name_str == "_struct" => {
+                                            let fields = match variant.payload {
+                                                Some(payload) => payload,
+                                                None => {
+                                                    self.errors.add("'c_type:_struct' requires 'list<c_type>' as payload", variant.name.1);
+                                                    Box::new(unknown())
+                                                },
+                                            };
+                                            Expr::Builtin(Builtin::CStructType { fields })
+                                        }
                                         Err(()) => {
                                             self.errors.add(
                                                 format!(
@@ -1639,7 +1655,7 @@ impl<'ast> Constructor<'ast> {
                         // TODO: add similar type/generic/function names as contexts
                         self.errors
                             .add(format!("Unknown type '{}'", name.0), name.1);
-                        Expr::TypeLiteral(TypeLiteral {
+                        Expr::EnumStructLiteral(EnumStructLiteral {
                             type_id: TypeId::UNKNOWN,
                             name: *name,
                             variant,
@@ -2122,7 +2138,7 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             .pairs
             .iter_mut()
             .for_each(|pair| on_expr!(pair.key, pair.value)),
-        TypeLiteral(type_literal) => {
+        EnumStructLiteral(type_literal) => {
             type_literal
                 .fields
                 .iter_mut()
@@ -2155,6 +2171,7 @@ fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             Builtin::FromC { value, c_type: _ } => on_expr!(*value),
             Builtin::CGetField { value, field_index } => on_expr!(*value, *field_index),
             Builtin::CType(_) | Builtin::ProjectDir => {}
+            Builtin::CStructType { fields } => on_expr!(*fields),
             Builtin::DllOpen { path } => on_expr!(*path),
             Builtin::DllGetFunc {
                 dll,

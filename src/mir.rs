@@ -154,6 +154,9 @@ pub enum Op {
     Neg(LocalId),
     Not(LocalId),
     Constant(Constant),
+    CStructType {
+        fields: LocalId,
+    },
     Call {
         func_id: FuncId,
         args: Vec<LocalId>,
@@ -708,7 +711,7 @@ impl Constructor {
                 let index = self.map_expr(&index.0, New, builder);
                 builder.push_op(Op::Index { expr, index }, target)
             }
-            thir::Expr::TypeLiteral(thir::TypeLiteral {
+            thir::Expr::EnumStructLiteral(thir::EnumStructLiteral {
                 type_id,
                 name: _,
                 variant,
@@ -798,6 +801,9 @@ impl Constructor {
                         path: self.project_dir.clone(),
                     },
                     thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(c_type.clone())),
+                    thir::Builtin::CStructType { fields } => Op::CStructType {
+                        fields: map(fields),
+                    },
                     thir::Builtin::ToC { value, c_type } => Op::ToC {
                         value: map(value),
                         c_type: c_type.clone(),

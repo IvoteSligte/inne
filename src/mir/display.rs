@@ -257,6 +257,7 @@ impl std::fmt::Display for Stmt {
             ),
             DllCall { dll_func, arg_list } => write!(f, "DllCall(_{dll_func}, _{arg_list})"),
             CGetField { value, field_index } => write!(f, "CGetField(_{value}, _{field_index})"),
+            CStructType { fields } => write!(f, "CStructType(_{fields})"),
         }
     }
 }
