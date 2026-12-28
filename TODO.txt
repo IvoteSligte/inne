@@ -38,7 +38,7 @@ language:
   - e.g. disallow mutate_both(list, list[i])
 - use `src` folder for Inne source files
   - requires changing the project root to `Project.toml`
-- more C types
+- C array type (ptr + len)
 - set drop/copy callback for enum_struct types
 - bit operators & | ^ ~
 
