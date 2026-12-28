@@ -1079,6 +1079,7 @@ impl<'hir> TypeChecker<'hir> {
                 }
             }
             Builtin::ProjectDir => Type::string(),
+            Builtin::Nothing => Type::Nothing,
             Builtin::ToChar(value) => {
                 let value_type = self.check_expr(value, Owned);
                 if not_equal(&value_type, &Type::Int) {
@@ -1090,7 +1091,7 @@ impl<'hir> TypeChecker<'hir> {
                         value.1,
                     );
                 }
-                Type::Int
+                Type::Char
             }
             Builtin::ToInt(value) => {
                 let value_type = self.check_expr(value, Owned);
@@ -1124,7 +1125,10 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::ToC { value, c_type } => {
                 let value_type = self.check_expr(value, Owned);
                 let expected_type = c_type.to_inne_type().unwrap();
-                if not_equal(&value_type, &expected_type) {
+                if not_equal(&value_type, &expected_type)
+                    // Inne char -> uint32_t is also allowed
+                    && (*c_type != CType::Uint32T || not_equal(&value_type, &Type::Char))
+                {
                     self.errors.add(
                         format!(
                             "Expected type '{}', but found '{}'",

@@ -99,14 +99,14 @@ impl Override<'_> {
             }) => {
                 self.set(tt::FUNCTION, name.1);
                 for generic in generics {
-                    self.set(tt::TYPE, generic.1);
+                    self.r#type(generic.1);
                 }
                 for param in params {
                     self.set(tt::PARAMETER, param.name.1);
-                    self.set(tt::TYPE, param.r#type.1);
+                    self.r#type(param.r#type.1);
                 }
                 if let Some((_, type_span)) = return_type {
-                    self.set(tt::TYPE, *type_span);
+                    self.r#type(*type_span);
                 }
                 self.block(body);
             }
@@ -118,7 +118,7 @@ impl Override<'_> {
             }) => {
                 self.set(tt::STRUCT, name.1);
                 for generic in generics {
-                    self.set(tt::TYPE, generic.1);
+                    self.r#type(generic.1);
                 }
                 for Variant { name, payload } in variants {
                     self.set(tt::ENUM_MEMBER, name.1);

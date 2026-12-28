@@ -53,10 +53,17 @@ macro_rules! def_c_type {
         }
 
         impl CValue {
-            pub fn to_libffi_arg(&self) -> libffi::Arg<'_> {
+            pub fn as_libffi_arg(&self) -> libffi::Arg<'_> {
                 match self {
                     $(Self::$name(value) => libffi::Arg::new(value),)*
-                    Self::Struct(r#struct) => libffi::Arg::new(&r#struct.bytes),
+                    Self::Struct(r#struct) => r#struct.as_libffi_arg(),
+                }
+            }
+
+            pub fn as_libffi_ret(&mut self) -> libffi::Ret<'_> {
+                match self {
+                    $(Self::$name(value) => libffi::Ret::new(value),)*
+                    Self::Struct(r#struct) => r#struct.as_libffi_ret(),
                 }
             }
 
@@ -126,6 +133,14 @@ macro_rules! def_c_type {
                         CValue::Struct(Self { bytes, r#type: struct_type.clone() } )
                     }
                 })
+            }
+
+            pub fn as_libffi_arg(&self) -> libffi::Arg<'_> {
+                libffi::Arg::new(self.bytes.as_slice())
+            }
+
+            pub fn as_libffi_ret(&mut self) -> libffi::Ret<'_> {
+                libffi::Ret::new(self.bytes.as_mut_slice())
             }
         }
 

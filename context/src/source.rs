@@ -121,7 +121,13 @@ pub struct ModulePath {
 impl ModulePath {
     pub fn new(project_name: impl ToString, relative_path: impl ToString) -> Self {
         let project_name = project_name.to_string();
-        let relative_path = relative_path.to_string();
+        let relative_path = relative_path
+            .to_string()
+            .split(std::path::is_separator)
+            .fold(String::new(), |acc, segment| match acc.as_str() {
+                "" => String::from(segment),
+                _ => acc + "/" + segment,
+            });
 
         debug_assert!(utils::is_project_name(&project_name));
         debug_assert!(

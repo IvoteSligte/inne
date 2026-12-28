@@ -324,7 +324,7 @@ pub fn expr_find_inner(
             Builtin::Contains { collection, key } => expr_find!(collection, key),
             Builtin::Push { list, value } => expr_find!(list, value),
             Builtin::RemoveAt { list, index } => expr_find!(list, index),
-            Builtin::ProjectDir | Builtin::CType(_) => {}
+            Builtin::ProjectDir | Builtin::Nothing | Builtin::CType(_) => {}
             Builtin::ToC { value, c_type: _ } => expr_find!(value),
             Builtin::FromC { value, c_type: _ } => expr_find!(value),
             Builtin::CGetField { value, field_index } => expr_find!(value, field_index),

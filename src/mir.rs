@@ -213,6 +213,7 @@ pub enum Op {
     ProjectDir {
         path: String,
     },
+    Nothing,
     ToChar(LocalId),
     ToInt(LocalId),
     ToC {
@@ -802,6 +803,7 @@ impl Constructor {
                     thir::Builtin::ProjectDir => Op::ProjectDir {
                         path: self.project_dir.clone(),
                     },
+                    thir::Builtin::Nothing => Op::Nothing,
                     thir::Builtin::ToChar(value) => Op::ToChar(map(value)),
                     thir::Builtin::ToInt(value) => Op::ToInt(map(value)),
                     thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(c_type.clone())),

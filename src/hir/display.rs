@@ -273,6 +273,7 @@ impl std::fmt::Display for Expr {
                     write_call(f, "remove_at", [&**list, &**index])
                 }
                 Builtin::ProjectDir => f.write_str("PROJECT_DIR"),
+                Builtin::Nothing => f.write_str("NOTHING"),
                 Builtin::ToChar(value) => write!(f, "to_char({})", value.0),
                 Builtin::ToInt(value) => write!(f, "to_int({})", value.0),
                 Builtin::CType(c_type) => write!(f, "c_type:{c_type}"),

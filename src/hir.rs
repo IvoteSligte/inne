@@ -406,6 +406,7 @@ pub enum Builtin {
     },
     // Globals
     ProjectDir,
+    Nothing,
 }
 
 #[derive(Debug, Clone)]
@@ -784,13 +785,14 @@ impl<'ast> Constructor<'ast> {
         debug_assert!(self.type_map.is_empty());
         debug_assert!(self.global_map.is_empty());
         debug_assert!(self.scopes.is_empty());
-        self.swap_with_module(index);
         let Module {
             stmts,
             source_id,
-            is_main: is_root,
+            is_main,
             ..
         } = self.modules[index];
+        let is_current_main = self.modules[index].is_current_main();
+        self.swap_with_module(index);
 
         for stmt in stmts {
             match stmt {
@@ -817,19 +819,20 @@ impl<'ast> Constructor<'ast> {
                         self.global_map.insert(name.0, (id, name.1));
                     }
                 }
-                _ if !is_root => {
+                ast::Stmt::Import(_) => {}
+                _ if !is_main => {
                     // TODO: better span
                     self.errors.add(
                         format!(
-                            "In files other than 'main.inne', only function, struct, enum, and global definitions are allowed.",
+                            "In files other than 'main.inne', only function, type, global definitions, and imports are allowed.",
                         ),
-                        Span::new(0, 0, source_id),
+                        Span::entire_source(source_id),
                     );
                 }
                 _ => {}
             }
         }
-        if self.modules[index].is_current_main() {
+        if is_current_main {
             // The %main function is added to self.funcs when the main module
             // has been analyzed, and its ID should be calculated at the same time
             // to keep IDs and self.funcs indices consistent.
@@ -844,9 +847,8 @@ impl<'ast> Constructor<'ast> {
 
     /// This should be called before `Self::add_module_type_defs`.
     fn add_module_imports(&mut self, index: usize) {
-        self.swap_with_module(index);
-
         let Module { stmts, .. } = self.modules[index];
+        self.swap_with_module(index);
         // Process imports.
         for stmt in stmts {
             let ast::Stmt::Import(ast::Import { path, items }) = stmt else {
@@ -927,9 +929,10 @@ impl<'ast> Constructor<'ast> {
     /// This should be called before `Self::map_module_stmts`.
     fn add_module_type_defs(&mut self, index: usize) {
         debug_assert!(self.scopes.is_empty());
+        let Module { stmts, .. } = self.modules[index];
         self.swap_with_module(index);
 
-        for stmt in self.modules[index].stmts {
+        for stmt in stmts {
             let ast::Stmt::EnumStruct(ast::EnumStruct {
                 name,
                 generics,
@@ -997,11 +1000,13 @@ impl<'ast> Constructor<'ast> {
 
     fn map_module_stmts(&mut self, index: usize) {
         debug_assert!(self.scopes.is_empty());
+        let Module { stmts, .. } = self.modules[index];
+        let is_current_main = self.modules[index].is_current_main();
         self.swap_with_module(index);
 
         debug_assert!(self.local_spans.is_empty());
-        let stmts = self.map_scope(&self.modules[index].stmts);
-        if self.modules[index].is_current_main() {
+        let stmts = self.map_scope(stmts);
+        if is_current_main {
             debug_assert_eq!(self.main_func_id.get(), self.funcs.len());
             self.funcs.push(Func {
                 id: self.main_func_id,
@@ -1373,6 +1378,9 @@ impl<'ast> Constructor<'ast> {
         if name.0 == "PROJECT_DIR" {
             return Expr::Builtin(Builtin::ProjectDir);
         }
+        if name.0 == "NOTHING" {
+            return Expr::Builtin(Builtin::Nothing);
+        }
         if let Some((id, _)) = self.global_map.get(&name.0) {
             self.cycle_checker.link_to(DefId::Global(*id));
             return Expr::Global(GlobalId(id.get()));
@@ -1703,7 +1711,15 @@ impl<'ast> Constructor<'ast> {
         if name.0.with(|name_str| {
             matches!(
                 name_str,
-                "int" | "bool" | "char" | "string" | "c_value" | "c_type" | "dll" | "dll_func"
+                "nothing"
+                    | "int"
+                    | "bool"
+                    | "char"
+                    | "string"
+                    | "c_value"
+                    | "c_type"
+                    | "dll"
+                    | "dll_func"
             )
         }) && !generics.is_empty()
         {
@@ -1726,6 +1742,7 @@ impl<'ast> Constructor<'ast> {
             .collect::<Vec<_>>();
         let num_generics = generics.len();
         let r#type = match name.0 {
+            s if s == "nothing" => Type::Nothing,
             s if s == "int" => Type::Int,
             s if s == "bool" => Type::Bool,
             s if s == "char" => Type::Char,
@@ -1737,7 +1754,7 @@ impl<'ast> Constructor<'ast> {
                 if num_generics != 1 {
                     self.errors.add(
                         format!(
-                            "'list' takes a generic type, but {} were provided. Example: list<int>",
+                            "'list' takes one generic type, but {} were provided. Example: list<int>",
                             num_generics
                         ),
                         *span,

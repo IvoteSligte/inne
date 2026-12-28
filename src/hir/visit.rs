@@ -99,7 +99,7 @@ pub fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             Builtin::FromC { value, c_type: _ } => on_expr!(*value),
             Builtin::CGetField { value, field_index } => on_expr!(*value, *field_index),
             Builtin::ToChar(value) | Builtin::ToInt(value) => on_expr!(*value),
-            Builtin::CType(_) | Builtin::ProjectDir => {}
+            Builtin::CType(_) | Builtin::ProjectDir | Builtin::Nothing => {}
             Builtin::CStructType { fields } => on_expr!(*fields),
             Builtin::DllOpen { path } => on_expr!(*path),
             Builtin::DllGetFunc {

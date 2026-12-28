@@ -244,7 +244,7 @@ impl DllFunc {
                 .into_iter()
                 .map(|c_value| {
                     debug_assert!(!matches!(c_value, CValue::Void(())));
-                    c_value.to_libffi_arg()
+                    c_value.as_libffi_arg()
                 })
                 .collect::<Vec<libffi::Arg>>();
             let code_ptr = libffi::CodePtr(self.symbol);
@@ -255,13 +255,13 @@ impl DllFunc {
                             self.cif.call(code_ptr, &args),
                         ),)*
                         CType::Struct(struct_type) => {
-                            let mut return_value = CValue::Struct(CStructValue::new(struct_type.clone()));
+                            let mut return_value = CStructValue::new(struct_type.clone());
                             self.cif.call_return_into(
                                 code_ptr,
                                 &args,
-                                libffi::Ret::new(&mut return_value),
+                                return_value.as_libffi_ret(),
                             );
-                            return_value
+                            CValue::Struct(return_value)
                         }
                     }
                 }

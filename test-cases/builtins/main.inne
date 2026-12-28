@@ -14,3 +14,4 @@ push(list, -321)
 print(list) // [5, 6, 7, 8, -10, 900, -321]
 print(contains(list, -10)) // true
 
+print(NOTHING)

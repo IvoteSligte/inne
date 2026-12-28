@@ -62,8 +62,12 @@ impl Error {
             std::iter::once(self.span.source_id)
                 .chain(self.contexts.iter().map(|(_, span)| span.source_id))
                 .map(|source_id| {
+                    debug_assert_ne!(source_id, SourceId::DEFAULT);
                     let source = &ctx.sources[source_id];
-                    (source.full_path_string(), Source::from(&source.text))
+                    (
+                        source.full_path_string(),
+                        Source::from(source.text.as_str()),
+                    )
                 })
                 .collect(),
         );

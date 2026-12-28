@@ -415,6 +415,7 @@ impl<'ir> Interpreter<'ir> {
                 _ => unreachable!(),
             },
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
+            Op::Nothing => Value::Nothing.into(),
             Op::ToChar(local_id) => {
                 let &Value::Int(int) = self.get_local(*local_id) else {
                     unreachable!()
@@ -478,7 +479,7 @@ impl<'ir> Interpreter<'ir> {
                     panic!("Field index '{}' is out of bounds", field_index);
                 };
                 match c_value.get_field(field_index) {
-                    Ok(_) => todo!(),
+                    Ok(field_value) => Value::CValue(field_value).into(),
                     Err(GetFieldError::IndexOutOfBounds { num_fields }) => {
                         // TODO: Inne-native panic
                         panic!(
@@ -523,8 +524,12 @@ impl<'ir> Interpreter<'ir> {
                 //       is given instead of just a name (e.g. libraylib.so.6.2.0)?
                 let os_specific_path = {
                     let mut path = path.clone();
-                    if !path.starts_with(DLL_PREFIX) {
-                        path.insert_str(0, DLL_PREFIX);
+                    let file_name_start = path
+                        .rfind(std::path::is_separator)
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    if !path[file_name_start..].starts_with(DLL_PREFIX) {
+                        path.insert_str(file_name_start, DLL_PREFIX);
                     }
                     if !path.ends_with(DLL_SUFFIX) {
                         path += DLL_SUFFIX;
@@ -533,7 +538,7 @@ impl<'ir> Interpreter<'ir> {
                 };
                 let dll = libloading::Library::new(&os_specific_path).unwrap_or_else(|err| {
                     // TODO: error handling (maybe even give a Result to the user)
-                    panic!("Failed to load DLL '{path}' (tried prefix '{DLL_PREFIX}' and suffix '{DLL_SUFFIX}'): {err}")
+                    panic!("Failed to load DLL '{os_specific_path}': {err}")
                 });
                 Value::Dll(value::new_ptr(Dll { path, inner: dll })).into()
             },
@@ -897,12 +902,17 @@ impl<'ir> Interpreter<'ir> {
                 map_int!(Int, Uint, SizeT, UintPtrT, Int32T, Uint32T, Uint64T)
             }
             Value::Char(char) => {
-                debug_assert_eq!(*c_type, CType::Char);
-                if !char.is_ascii() {
-                    // TODO: Inne-native panic instead of compiler crash
-                    panic!("The given character '{char}' must be ASCII");
+                match c_type {
+                    CType::Char => {
+                        if !char.is_ascii() {
+                            // TODO: Inne-native panic instead of compiler crash
+                            panic!("The given character '{char}' must be ASCII");
+                        }
+                        CValue::Char(*char as _)
+                    }
+                    CType::Uint32T => CValue::Uint32T(*char as _),
+                    _ => unreachable!(),
                 }
-                CValue::Char(*char as _)
             }
             _ => unreachable!(),
         }
