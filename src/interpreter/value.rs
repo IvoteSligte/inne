@@ -204,31 +204,29 @@ pub struct DllFunc {
     dll: Ptr<Dll>,
     pub name: String,
     cif: libffi::Cif,
+    arg_types: Vec<CType>,
     return_type: CType,
     symbol: *mut std::ffi::c_void,
 }
 
 impl DllFunc {
     /// Assumes that `symbol` is a valid pointer and corresponds to a function in `dll`.
-    pub unsafe fn new<'iter, I>(
+    pub unsafe fn new(
         dll: Ptr<Dll>,
         symbol: *mut std::ffi::c_void,
         name: String,
-        arg_types: I,
+        arg_types: Vec<CType>,
         return_type: CType,
-    ) -> Self
-    where
-        I: IntoIterator<Item = &'iter CType>,
-        I::IntoIter: ExactSizeIterator,
-    {
+    ) -> Self {
         let cif = libffi::Cif::new(
-            arg_types.into_iter().map(CType::to_libffi_type),
+            arg_types.iter().map(CType::to_libffi_type),
             return_type.to_libffi_type(),
         );
         Self {
             dll,
             name,
             cif,
+            arg_types,
             return_type,
             symbol,
         }
@@ -238,15 +236,42 @@ impl DllFunc {
         &self.dll
     }
 
-    pub unsafe fn call<'a>(&self, args: impl IntoIterator<Item = &'a CValue>) -> CValue {
+    pub fn arg_types(&self) -> &[CType] {
+        &self.arg_types
+    }
+
+    pub fn return_type(&self) -> &CType {
+        &self.return_type
+    }
+
+    pub unsafe fn call<'a, I>(&self, args: I) -> Result<CValue, DllFuncCallError>
+    where
+        I: IntoIterator<Item = &'a CValue>,
+        I::IntoIter: ExactSizeIterator,
+    {
         unsafe {
-            let args = args
-                .into_iter()
-                .map(|c_value| {
+            let arg_iter = args.into_iter();
+            if arg_iter.len() != self.arg_types.len() {
+                return Err(DllFuncCallError::InvalidArgCount {
+                    expected: self.arg_types.len(),
+                    found: arg_iter.len(),
+                });
+            }
+            let args = arg_iter
+                .zip(&self.arg_types)
+                .enumerate()
+                .map(|(index, (c_value, expected_c_type))| {
                     debug_assert!(!matches!(c_value, CValue::Void(())));
-                    c_value.as_libffi_arg()
+                    if !c_value.has_type(expected_c_type) {
+                        return Err(DllFuncCallError::InvalidArgType {
+                            index,
+                            expected: expected_c_type.clone(),
+                            found: c_value.get_type(),
+                        });
+                    }
+                    Ok(c_value.as_libffi_arg())
                 })
-                .collect::<Vec<libffi::Arg>>();
+                .collect::<Result<Vec<libffi::Arg>, _>>()?;
             let code_ptr = libffi::CodePtr(self.symbol);
             macro_rules! call {
                 ($($variant:ident),*$(,)?) => {
@@ -266,10 +291,10 @@ impl DllFunc {
                     }
                 }
             }
-            call!(
+            Ok(call!(
                 Char, Int, Uint, SizeT, UintPtrT, Int8T, Uint8T, Int16T, Uint16T, Int32T, Uint32T,
                 Int64T, Uint64T, Void
-            )
+            ))
         }
     }
 }
@@ -296,6 +321,18 @@ impl Ord for DllFunc {
         }
         self.name.cmp(&other.name)
     }
+}
+
+pub enum DllFuncCallError {
+    InvalidArgCount {
+        expected: usize,
+        found: usize,
+    },
+    InvalidArgType {
+        index: usize,
+        expected: CType,
+        found: CType,
+    },
 }
 
 pub fn new_ptr<T>(value: T) -> Ptr<T> {

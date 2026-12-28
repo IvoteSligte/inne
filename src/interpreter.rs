@@ -8,7 +8,7 @@ use crate::{
 
 pub mod value;
 
-use value::{Dll, DllFunc, Int, Value, ValueOrPtr};
+use value::{Dll, DllFunc, DllFuncCallError, Int, Value, ValueOrPtr};
 
 const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
 
@@ -493,6 +493,18 @@ impl<'ir> Interpreter<'ir> {
                     }
                 }
             }
+            Op::CGetPtr { value } => {
+                // Deliberately avoiding self.deref_ptr here, since it clones the inner Value,
+                // which breaks pointers from c_value.get_ptr()
+                let value_or_ptr = self.get_local_or_ptr(*value);
+                debug_assert!(!matches!(value_or_ptr, ValueOrPtr::Value(_)));
+                self.apply_to_value(value_or_ptr, |value| {
+                    let Value::CValue(c_value) = value else {
+                        unreachable!()
+                    };
+                    Value::CValue(c_value.get_ptr()).into()
+                })
+            }
             Op::CStructType { fields } => {
                 let Value::List {
                     ptr,
@@ -565,12 +577,15 @@ impl<'ir> Interpreter<'ir> {
                 };
                 let name = self.get_string(*name);
                 let arg_types = arg_types.borrow();
-                let arg_types = arg_types.iter().map(|value| match value {
-                    // TODO: Inne-native panic or error
-                    Value::CType(CType::Void) => panic!("Cannot use 'void' as argument type"),
-                    Value::CType(c_type) => c_type,
-                    _ => unreachable!(),
-                });
+                let arg_types = arg_types
+                    .iter()
+                    .map(|value| match value {
+                        // TODO: Inne-native panic or error
+                        Value::CType(CType::Void) => panic!("Cannot use 'void' as argument type"),
+                        Value::CType(c_type) => c_type.clone(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
                 // SAFETY: The safety is up to the end user.
                 //     Since the caller cannot change much about the safety, the run_stmt function is not marked as unsafe.
                 unsafe {
@@ -611,8 +626,25 @@ impl<'ir> Interpreter<'ir> {
                 });
                 // SAFETY: The safety is up to the end user.
                 //     Since the caller cannot change much about the safety, the run_stmt function is not marked as unsafe.
-                let return_value = unsafe { dll_func.call(arg_list) };
-                Value::CValue(return_value).into()
+                match unsafe { dll_func.call(arg_list) } {
+                    Ok(return_value) => Value::CValue(return_value).into(),
+                    Err(DllFuncCallError::InvalidArgCount { expected, found }) => {
+                        panic!(
+                            "DLL function '{}' expected {expected} arguments, but found {found}",
+                            dll_func.name,
+                        )
+                    }
+                    Err(DllFuncCallError::InvalidArgType {
+                        index,
+                        expected,
+                        found,
+                    }) => {
+                        panic!(
+                            "DLL function '{}' expected '{expected}' at argument index {index}, but found '{found}'",
+                            dll_func.name
+                        )
+                    }
+                }
             }
         };
         self.set_local(stmt.local_id, value_or_ptr);

@@ -328,6 +328,7 @@ pub fn expr_find_inner(
             Builtin::ToC { value, c_type: _ } => expr_find!(value),
             Builtin::FromC { value, c_type: _ } => expr_find!(value),
             Builtin::CGetField { value, field_index } => expr_find!(value, field_index),
+            Builtin::CGetPtr { value } => expr_find!(value),
             Builtin::CStructType { fields } => expr_find!(fields),
             Builtin::DllOpen { path } => expr_find!(path),
             Builtin::DllGetFunc {

@@ -1176,6 +1176,19 @@ impl<'hir> TypeChecker<'hir> {
                 }
                 Type::CValue
             }
+            Builtin::CGetPtr { value } => {
+                let value_type = self.check_expr(value, ArgRef).unref();
+                if not_equal(&value_type, &Type::CValue) {
+                    self.errors.add(
+                        format!(
+                            "Expected 'c_value', but found '{}'",
+                            self.display(&value_type)
+                        ),
+                        value.1,
+                    );
+                }
+                Type::CValue
+            }
             Builtin::DllOpen { path } => {
                 let path_type = self.check_expr(path, Owned);
                 if not_equal(&path_type, &Type::string()) {

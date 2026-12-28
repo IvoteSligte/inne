@@ -391,6 +391,9 @@ pub enum Builtin {
         value: Box<(Expr, Span)>,
         field_index: Box<(Expr, Span)>,
     },
+    CGetPtr {
+        value: Box<(Expr, Span)>,
+    },
     DllOpen {
         path: Box<SpannedExpr>,
     },
@@ -1501,7 +1504,6 @@ impl<'ast> Constructor<'ast> {
                     get_args!(dll_func, arg_list);
                     Builtin::DllCall { dll_func, arg_list }
                 }
-
                 "c_get_field" => {
                     check_arg_count!(
                         2,
@@ -1509,6 +1511,11 @@ impl<'ast> Constructor<'ast> {
                     );
                     get_args!(value, field_index);
                     Builtin::CGetField { value, field_index }
+                }
+                "c_get_ptr" => {
+                    check_arg_count!(1, "'c_get_ptr' {} takes one argument: a 'c_value' to get a pointer to");
+                    get_args!(value);
+                    Builtin::CGetPtr { value }
                 }
                 _ if let Some(c_type_str) = name_str.strip_prefix("to_c_") => {
                     check_arg_count!(1, "'to_c_*' conversion functions {} take one argument");

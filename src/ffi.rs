@@ -79,6 +79,32 @@ macro_rules! def_c_type {
                         }),
                 }
             }
+
+            pub fn get_ptr(&self) -> Self {
+                // TODO: Should this take &mut self?
+                //       Since the pointer is often used to mutate the inner value.
+                match self {
+                    $(Self::$name(value) => Self::UintPtrT(value as *const _ as _),)*
+                    Self::Struct(r#struct) => r#struct.get_ptr(),
+                }
+            }
+
+            pub fn has_type(&self, c_type: &CType) -> bool {
+                match (self, c_type) {
+                    $((Self::$name(_), CType::$name) => true,)*
+                    (Self::Struct(r#struct), CType::Struct(struct_type)) => {
+                        r#struct.r#type == *struct_type
+                    }
+                    _ => false,
+                }
+            }
+
+            pub fn get_type(&self) -> CType {
+                match self {
+                    $(Self::$name(_) => CType::$name,)*
+                    Self::Struct(r#struct) => CType::Struct(r#struct.r#type.clone()),
+                }
+            }
         }
 
         impl std::fmt::Display for CValue {
@@ -133,6 +159,10 @@ macro_rules! def_c_type {
                         CValue::Struct(Self { bytes, r#type: struct_type.clone() } )
                     }
                 })
+            }
+
+            pub fn get_ptr(&self) -> CValue {
+                CValue::UintPtrT(self.bytes.as_ptr() as _)
             }
 
             pub fn as_libffi_arg(&self) -> libffi::Arg<'_> {
