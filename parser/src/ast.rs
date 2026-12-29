@@ -10,7 +10,21 @@ pub type SpannedExpr = Spanned<Expr>;
 pub type SpannedType = Spanned<Type>;
 
 #[derive(Debug, Clone)]
-pub enum Stmt {
+pub struct Stmt {
+    pub attrs: Vec<Attr>,
+    pub kind: StmtKind,
+}
+
+impl std::ops::Deref for Stmt {
+    type Target = StmtKind;
+
+    fn deref(&self) -> &Self::Target {
+        &self.kind
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
     Import(Import),
     Func(Func),
     EnumStruct(EnumStruct),
@@ -95,6 +109,12 @@ pub struct Global {
 pub struct VarDef {
     pub name: Name,
     pub value: SpannedExpr,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attr {
+    pub name: Name,
+    pub args: Vec<Name>,
 }
 
 #[derive(Debug, Clone)]

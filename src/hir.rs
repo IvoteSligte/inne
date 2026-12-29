@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     num::IntErrorKind,
+    ops::Deref,
 };
 
 use crate::{
@@ -795,15 +796,15 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         for stmt in stmts {
-            match stmt {
-                ast::Stmt::Func(ast::Func { name, params, .. }) => {
+            match stmt.deref() {
+                ast::StmtKind::Func(ast::Func { name, params, .. }) => {
                     if check_func_not_exists(&mut self.func_map, &mut self.errors, *name) {
                         let id = FuncId(self.next_func_index);
                         self.next_func_index += 1;
                         self.func_map.insert(name.0, (id, name.1, params.len()));
                     }
                 }
-                ast::Stmt::EnumStruct(ast::EnumStruct { name, generics, .. }) => {
+                ast::StmtKind::EnumStruct(ast::EnumStruct { name, generics, .. }) => {
                     // TODO: error if user defines type with same name as builtin
                     //       (unlikely because user-defined types should be PascalCase by convention)
                     if check_type_not_exists(&mut self.type_map, &mut self.errors, *name) {
@@ -812,14 +813,14 @@ impl<'ast> Constructor<'ast> {
                         self.type_map.insert(name.0, (id, name.1, generics.len()));
                     }
                 }
-                ast::Stmt::Global(ast::Global { name, .. }) => {
+                ast::StmtKind::Global(ast::Global { name, .. }) => {
                     if check_global_not_exists(&mut self.global_map, &mut self.errors, *name) {
                         let id = GlobalId(self.next_global_index);
                         self.next_global_index += 1;
                         self.global_map.insert(name.0, (id, name.1));
                     }
                 }
-                ast::Stmt::Import(_) => {}
+                ast::StmtKind::Import(_) => {}
                 _ if !is_main => {
                     // TODO: better span
                     self.errors.add(
@@ -851,7 +852,7 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
         // Process imports.
         for stmt in stmts {
-            let ast::Stmt::Import(ast::Import { path, items }) = stmt else {
+            let ast::StmtKind::Import(ast::Import { path, items }) = &stmt.kind else {
                 continue;
             };
             match find_module(&self.modules, &self.modules[index].path, &path.0) {
@@ -933,12 +934,12 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         for stmt in stmts {
-            let ast::Stmt::EnumStruct(ast::EnumStruct {
+            let ast::StmtKind::EnumStruct(ast::EnumStruct {
                 name,
                 generics,
                 fields,
                 variants,
-            }) = stmt
+            }) = &stmt.kind
             else {
                 continue;
             };
@@ -1067,8 +1068,8 @@ impl<'ast> Constructor<'ast> {
     fn map_stmts(&mut self, stmts: &'ast [ast::Stmt]) -> Vec<Stmt> {
         let mut out_stmts = Vec::with_capacity(stmts.len());
         for stmt in stmts {
-            match stmt {
-                ast::Stmt::Func(ast::Func {
+            match &stmt.kind {
+                ast::StmtKind::Func(ast::Func {
                     name,
                     generics,
                     params,
@@ -1127,7 +1128,7 @@ impl<'ast> Constructor<'ast> {
                     self.scopes = global_scopes;
                     self.cycle_checker.clear_current_def();
                 }
-                ast::Stmt::EnumStruct(ast::EnumStruct { name, .. }) => {
+                ast::StmtKind::EnumStruct(ast::EnumStruct { name, .. }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
@@ -1137,7 +1138,7 @@ impl<'ast> Constructor<'ast> {
                         continue;
                     }
                 }
-                ast::Stmt::Import(ast::Import { path, items: _ }) => {
+                ast::StmtKind::Import(ast::Import { path, items: _ }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
@@ -1147,7 +1148,7 @@ impl<'ast> Constructor<'ast> {
                         continue;
                     }
                 }
-                ast::Stmt::Global(ast::Global { name, value }) => {
+                ast::StmtKind::Global(ast::Global { name, value }) => {
                     if self.scopes.len() > 1 {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
@@ -1175,7 +1176,7 @@ impl<'ast> Constructor<'ast> {
                     }
                     self.cycle_checker.clear_current_def();
                 }
-                ast::Stmt::VarDef(ast::VarDef { name, value }) => {
+                ast::StmtKind::VarDef(ast::VarDef { name, value }) => {
                     let value = self.map_expr(value);
                     // The declaration should be added *after* the value is analyzed,
                     // to prevent cyclic variable definitions.
@@ -1186,17 +1187,17 @@ impl<'ast> Constructor<'ast> {
                         value,
                     }));
                 }
-                ast::Stmt::Expr(expr) => {
+                ast::StmtKind::Expr(expr) => {
                     out_stmts.push(Stmt::Expr(self.map_expr(expr)));
                 }
-                ast::Stmt::Assign(ast::Assign { op, target, value }) => {
+                ast::StmtKind::Assign(ast::Assign { op, target, value }) => {
                     out_stmts.push(Stmt::Assign(Assign {
                         op: *op,
                         target: self.map_expr(target),
                         value: self.map_expr(value),
                     }));
                 }
-                ast::Stmt::If(ast::If {
+                ast::StmtKind::If(ast::If {
                     cond,
                     then,
                     else_ifs,
@@ -1215,7 +1216,7 @@ impl<'ast> Constructor<'ast> {
                         r#else: r#else.as_ref().map(|r#else| self.map_scope(r#else)),
                     }))
                 }
-                ast::Stmt::Match(ast::Match { expr, arms }) => {
+                ast::StmtKind::Match(ast::Match { expr, arms }) => {
                     let expr = self.map_expr(expr);
                     let arms = self.in_scope(|_self| {
                         arms.iter()
@@ -1227,7 +1228,7 @@ impl<'ast> Constructor<'ast> {
                     });
                     out_stmts.push(Stmt::Match(Match { expr, arms }));
                 }
-                ast::Stmt::For(ast::For { var, iter, body }) => {
+                ast::StmtKind::For(ast::For { var, iter, body }) => {
                     let iter = self.map_expr(iter);
                     self.in_scope(|_self| {
                         let (var_id, _) = _self.add_local(*var);
@@ -1240,16 +1241,18 @@ impl<'ast> Constructor<'ast> {
                         }));
                     });
                 }
-                ast::Stmt::While(ast::While { cond, body }) => out_stmts.push(Stmt::While(While {
-                    cond: self.map_expr(cond),
+                ast::StmtKind::While(ast::While { cond, body }) => {
+                    out_stmts.push(Stmt::While(While {
+                        cond: self.map_expr(cond),
+                        body: self.map_scope(body),
+                    }))
+                }
+                ast::StmtKind::Loop(ast::Loop { body }) => out_stmts.push(Stmt::Loop(Loop {
                     body: self.map_scope(body),
                 })),
-                ast::Stmt::Loop(ast::Loop { body }) => out_stmts.push(Stmt::Loop(Loop {
-                    body: self.map_scope(body),
-                })),
-                ast::Stmt::Break(span) => out_stmts.push(Stmt::Break(*span)),
-                ast::Stmt::Continue(span) => out_stmts.push(Stmt::Continue(*span)),
-                ast::Stmt::Return((value, span)) => {
+                ast::StmtKind::Break(span) => out_stmts.push(Stmt::Break(*span)),
+                ast::StmtKind::Continue(span) => out_stmts.push(Stmt::Continue(*span)),
+                ast::StmtKind::Return((value, span)) => {
                     out_stmts.push(Stmt::Return((
                         value.as_ref().map(|value| self.map_expr(value)),
                         *span,

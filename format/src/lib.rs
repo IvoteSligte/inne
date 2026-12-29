@@ -161,7 +161,16 @@ impl Format for Ast {
 
 impl Format for Stmt {
     fn fmt(&self, f: &mut Writer<'_>) -> Result {
-        use Stmt::*;
+        for attr in &self.attrs {
+            attr.fmt(f)?;
+        }
+        self.kind.fmt(f)
+    }
+}
+
+impl Format for StmtKind {
+    fn fmt(&self, f: &mut Writer<'_>) -> Result {
+        use StmtKind::*;
         delegate!(self, f,
             Func,
             EnumStruct,
@@ -235,6 +244,19 @@ impl Format for Block {
             f.put_newline()?;
         }
         f.put_dedent_rbrace()
+    }
+}
+
+impl Format for Attr {
+    fn fmt(&self, f: &mut Writer<'_>) -> Result {
+        f.put(Token::At)?;
+        self.name.fmt(f)?;
+        if !self.args.is_empty() {
+            f.put(Token::LParen)?;
+            write_comma_separated(f, self.args.iter())?;
+            f.put(Token::RParen)?;
+        }
+        f.put_newline()
     }
 }
 

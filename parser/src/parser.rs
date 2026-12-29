@@ -132,7 +132,7 @@ impl<'tokens> Parser<'tokens> {
         func: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         let maybe = self.atomic(func);
-        if maybe.is_none() && !self.tokens.is_empty() && self.errors.is_empty() {
+        if maybe.is_none() && self.errors.is_empty() {
             self.errors
                 .push((format!("Failed to parse {label}"), self.end_span()))
         }
@@ -141,7 +141,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn must_token(&mut self, token: Token) -> Option<SpannedToken> {
         let maybe = self.take_if_eq(token);
-        if maybe.is_none() {
+        if maybe.is_none() && self.errors.is_empty() {
             self.errors
                 .push((format!("Expected token '{token}'"), self.end_span()));
         }
@@ -295,7 +295,7 @@ impl<'tokens> Parser<'tokens> {
         self.atomic(|s| s.delimited_by(BRACES, |s| s.repeated(Parser::stmt)))
     }
 
-    fn import(&mut self) -> Option<Stmt> {
+    fn import(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Import)?;
         let path = self.must("import path", |s| {
             s.spanned(|s| {
@@ -319,10 +319,10 @@ impl<'tokens> Parser<'tokens> {
             });
             (!items.is_empty()).then_some(items)
         })?;
-        Some(Stmt::Import(Import { path, items }))
+        Some(StmtKind::Import(Import { path, items }))
     }
 
-    fn func(&mut self) -> Option<Stmt> {
+    fn func(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Func)?;
         let name = self.must("function name", |s| s.ident())?;
         let generics = self.generics();
@@ -332,7 +332,7 @@ impl<'tokens> Parser<'tokens> {
         let _ = self.take_if_eq(Token::Arrow);
         let return_type = self.r#type();
         let body = self.must("function body", |s| s.block())?;
-        Some(Stmt::Func(Func {
+        Some(StmtKind::Func(Func {
             name,
             generics,
             params,
@@ -341,7 +341,7 @@ impl<'tokens> Parser<'tokens> {
         }))
     }
 
-    fn type_def(&mut self) -> Option<Stmt> {
+    fn type_def(&mut self) -> Option<StmtKind> {
         enum Item {
             Field(Field),
             Variant(Variant),
@@ -366,7 +366,7 @@ impl<'tokens> Parser<'tokens> {
                 Item::Variant(variant) => variants.push(variant),
             }
         }
-        Some(Stmt::EnumStruct(EnumStruct {
+        Some(StmtKind::EnumStruct(EnumStruct {
             name,
             generics,
             fields,
@@ -374,23 +374,39 @@ impl<'tokens> Parser<'tokens> {
         }))
     }
 
-    fn global_def(&mut self) -> Option<Stmt> {
+    fn global_def(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Global)?;
         let name = self.must("global variable name", |s| s.ident())?;
         self.must("=", |s| s.take_if_eq(Token::Eq))?;
         let value = self.must("value", |s| s.expr())?;
-        Some(Stmt::Global(Global { name, value }))
+        Some(StmtKind::Global(Global { name, value }))
     }
 
-    fn var_def(&mut self) -> Option<Stmt> {
+    fn var_def(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Var)?;
         let name = self.must("variable name", |s| s.ident())?;
         self.must("=", |s| s.take_if_eq(Token::Eq))?;
         let value = self.must("value", |s| s.expr())?;
-        Some(Stmt::VarDef(VarDef { name, value }))
+        Some(StmtKind::VarDef(VarDef { name, value }))
     }
 
-    fn r#if(&mut self) -> Option<Stmt> {
+    fn attr(&mut self) -> Option<Attr> {
+        self.take_if_eq(Token::At)?;
+        let name = self.must("attribute name", |s| s.ident())?;
+        let args = self
+            .delimited_by(PARENS, |s| {
+                s.separated_by_default(|s| s.must("attribute argument", |s| s.ident()))
+            })
+            .unwrap_or_default();
+        let _ = self.take_if_eq(Token::Newline);
+        Some(Attr { name, args })
+    }
+
+    fn attrs(&mut self) -> Vec<Attr> {
+        self.repeated(|s| s.attr())
+    }
+
+    fn r#if(&mut self) -> Option<StmtKind> {
         let (cond, then) = self.if_stmt_head()?;
         let mut else_ifs = Vec::new();
         let mut r#else = None;
@@ -402,7 +418,7 @@ impl<'tokens> Parser<'tokens> {
                 break;
             }
         }
-        Some(Stmt::If(If {
+        Some(StmtKind::If(If {
             cond,
             then,
             else_ifs,
@@ -417,7 +433,7 @@ impl<'tokens> Parser<'tokens> {
         Some((cond, then))
     }
 
-    fn r#match(&mut self) -> Option<Stmt> {
+    fn r#match(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Match)?;
         let expr = self.must("match value", |s| s.expr())?;
         let arms = self.must("match body", |s| {
@@ -429,7 +445,7 @@ impl<'tokens> Parser<'tokens> {
                 })
             })
         })?;
-        Some(Stmt::Match(Match { expr, arms }))
+        Some(StmtKind::Match(Match { expr, arms }))
     }
 
     fn pattern(&mut self) -> Option<Pattern> {
@@ -444,7 +460,7 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn r#for(&mut self) -> Option<Stmt> {
+    fn r#for(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::For)?;
         let var = self.must("variable name", |s| s.ident())?;
         self.must_token(Token::In)?;
@@ -466,23 +482,23 @@ impl<'tokens> Parser<'tokens> {
             })
         })?;
         let body = self.must("loop body", |s| s.block())?;
-        Some(Stmt::For(For { var, iter, body }))
+        Some(StmtKind::For(For { var, iter, body }))
     }
 
-    fn r#while(&mut self) -> Option<Stmt> {
+    fn r#while(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::While)?;
         let cond = self.must("condition", |s| s.expr())?;
         let body = self.must("loop body", |s| s.block())?;
-        Some(Stmt::While(While { cond, body }))
+        Some(StmtKind::While(While { cond, body }))
     }
 
-    fn r#loop(&mut self) -> Option<Stmt> {
+    fn r#loop(&mut self) -> Option<StmtKind> {
         self.take_if_eq(Token::Loop)?;
         let body = self.must("loop body", |s| s.block())?;
-        Some(Stmt::Loop(Loop { body }))
+        Some(StmtKind::Loop(Loop { body }))
     }
 
-    fn assign(&mut self) -> Option<Stmt> {
+    fn assign(&mut self) -> Option<StmtKind> {
         // Atomic because both assign and expr start with an expression.
         self.atomic(|s| {
             let target = s.expr()?;
@@ -496,12 +512,23 @@ impl<'tokens> Parser<'tokens> {
                 _ => None,
             })?;
             let value = s.must("value", |s| s.expr())?;
-            Some(Stmt::Assign(Assign { target, op, value }))
+            Some(StmtKind::Assign(Assign { target, op, value }))
         })
     }
 
     fn stmt(&mut self) -> Option<Stmt> {
-        self.import()
+        let attrs = self.attrs();
+        let kind = match attrs.is_empty() {
+            true => self.stmt_kind(),
+            // There may not be any stray attributes.
+            false => self.must("statement", |s| s.stmt_kind()),
+        }?;
+        Some(Stmt { attrs, kind })
+    }
+
+    fn stmt_kind(&mut self) -> Option<StmtKind> {
+        let stmt_kind = self
+            .import()
             .or_else(|| self.func())
             .or_else(|| self.type_def())
             .or_else(|| self.global_def())
@@ -512,27 +539,25 @@ impl<'tokens> Parser<'tokens> {
             .or_else(|| self.r#while())
             .or_else(|| self.r#loop())
             .or_else(|| self.assign())
-            .or_else(|| self.expr().map(Stmt::Expr))
+            .or_else(|| self.expr().map(StmtKind::Expr))
             .or_else(|| {
                 let (_, start_span) = self.take_if_eq(Token::Return)?;
                 let value = self.atomic(|s| s.expr());
                 let span = start_span.union(self.end_span());
-                Some(Stmt::Return((value, span)))
+                Some(StmtKind::Return((value, span)))
             })
             .or_else(|| {
                 let (_, span) = self.take_if_eq(Token::Continue)?;
-                Some(Stmt::Continue(span))
+                Some(StmtKind::Continue(span))
             })
             .or_else(|| {
                 let (_, span) = self.take_if_eq(Token::Break)?;
-                Some(Stmt::Break(span))
-            })
-            .and_then(|stmt| {
-                if self.peek().is_some_and(|(token, _)| token != Token::RBrace) {
-                    self.take_if_eq(Token::Newline)?;
-                }
-                Some(stmt)
-            })
+                Some(StmtKind::Break(span))
+            })?;
+        if self.peek().is_some_and(|(token, _)| token != Token::RBrace) {
+            self.take_if_eq(Token::Newline)?;
+        }
+        Some(stmt_kind)
     }
 
     fn call(&mut self) -> Option<SpannedExpr> {

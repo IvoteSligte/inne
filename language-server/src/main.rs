@@ -41,6 +41,7 @@ mod tt {
     pub const PROPERTY: u32 = 11;
     pub const ENUM_MEMBER: u32 = 12;
     pub const NAMESPACE: u32 = 13;
+    pub const DECORATOR: u32 = 14;
 }
 
 pub fn position_at_end(source: &str, line: &mut u32, character: &mut u32) -> Position {
@@ -124,6 +125,7 @@ impl LanguageServer for Backend {
                                     SemanticTokenType::PROPERTY,
                                     SemanticTokenType::ENUM_MEMBER,
                                     SemanticTokenType::NAMESPACE,
+                                    SemanticTokenType::DECORATOR,
                                 ],
                                 token_modifiers: Vec::new(),
                             },

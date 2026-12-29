@@ -89,8 +89,14 @@ impl Override<'_> {
     }
 
     fn stmt(&mut self, stmt: &parser::Stmt) {
-        match stmt {
-            Stmt::Func(Func {
+        for attr in &stmt.attrs {
+            self.set(tt::DECORATOR, attr.name.1);
+            for arg in &attr.args {
+                self.set(tt::DECORATOR, arg.1);
+            }
+        }
+        match &stmt.kind {
+            StmtKind::Func(Func {
                 name,
                 generics,
                 params,
@@ -110,7 +116,7 @@ impl Override<'_> {
                 }
                 self.block(body);
             }
-            Stmt::EnumStruct(EnumStruct {
+            StmtKind::EnumStruct(EnumStruct {
                 name,
                 generics,
                 variants,
@@ -131,14 +137,14 @@ impl Override<'_> {
                     self.r#type(r#type.1);
                 }
             }
-            Stmt::Global(Global { name: _, value }) => {
+            StmtKind::Global(Global { name: _, value }) => {
                 self.expr(value);
             }
-            Stmt::VarDef(VarDef { name: _, value }) => {
+            StmtKind::VarDef(VarDef { name: _, value }) => {
                 self.expr(value);
             }
-            Stmt::Expr(expr) => self.expr(expr),
-            Stmt::Assign(Assign {
+            StmtKind::Expr(expr) => self.expr(expr),
+            StmtKind::Assign(Assign {
                 target,
                 op: _,
                 value,
@@ -146,7 +152,7 @@ impl Override<'_> {
                 self.expr(target);
                 self.expr(value);
             }
-            Stmt::If(If {
+            StmtKind::If(If {
                 cond,
                 then,
                 else_ifs,
@@ -162,27 +168,27 @@ impl Override<'_> {
                     self.block(r#else);
                 }
             }
-            Stmt::Match(Match { expr, arms }) => {
+            StmtKind::Match(Match { expr, arms }) => {
                 self.expr(expr);
                 for MatchArm { pattern, body } in arms {
                     self.pattern(pattern);
                     self.block(body);
                 }
             }
-            Stmt::For(For { var: _, iter, body }) => {
+            StmtKind::For(For { var: _, iter, body }) => {
                 self.expr(iter);
                 self.block(body);
             }
-            Stmt::While(While { cond, body }) => {
+            StmtKind::While(While { cond, body }) => {
                 self.expr(cond);
                 self.block(body);
             }
-            Stmt::Loop(Loop { body }) => self.block(body),
-            Stmt::Return((Some(expr), _)) => self.expr(expr),
-            Stmt::Return((None, _)) => {}
-            Stmt::Break(_) => {}
-            Stmt::Continue(_) => {}
-            Stmt::Import(Import { path, items: _ }) => {
+            StmtKind::Loop(Loop { body }) => self.block(body),
+            StmtKind::Return((Some(expr), _)) => self.expr(expr),
+            StmtKind::Return((None, _)) => {}
+            StmtKind::Break(_) => {}
+            StmtKind::Continue(_) => {}
+            StmtKind::Import(Import { path, items: _ }) => {
                 for (_, span) in &path.0 {
                     self.set(tt::NAMESPACE, *span);
                 }
