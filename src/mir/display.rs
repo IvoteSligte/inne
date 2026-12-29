@@ -249,7 +249,6 @@ impl std::fmt::Display for Stmt {
             ToC { value, c_type } => write!(f, "ToC(_{value}, {c_type})"),
             FromC { value, c_type } => write!(f, "FromC(_{value}, {c_type})"),
             CGetField { value, field_index } => write!(f, "CGetField(_{value}, _{field_index})"),
-            CGetPtr { value } => write!(f, "CGetPtr(_{value})"),
             CStructType { fields } => write!(f, "CStructType(_{fields})"),
             DllOpen { path } => write!(f, "OpenDll(_{path})"),
             DllGetFunc {

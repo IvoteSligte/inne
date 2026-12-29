@@ -493,18 +493,6 @@ impl<'ir> Interpreter<'ir> {
                     }
                 }
             }
-            Op::CGetPtr { value } => {
-                // Deliberately avoiding self.deref_ptr here, since it clones the inner Value,
-                // which breaks pointers from c_value.get_ptr()
-                let value_or_ptr = self.get_local_or_ptr(*value);
-                debug_assert!(!matches!(value_or_ptr, ValueOrPtr::Value(_)));
-                self.apply_to_value(value_or_ptr, |value| {
-                    let Value::CValue(c_value) = value else {
-                        unreachable!()
-                    };
-                    Value::CValue(c_value.get_ptr()).into()
-                })
-            }
             Op::CStructType { fields } => {
                 let Value::List {
                     ptr,

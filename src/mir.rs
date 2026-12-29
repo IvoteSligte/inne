@@ -228,9 +228,6 @@ pub enum Op {
         value: LocalId,
         field_index: LocalId,
     },
-    CGetPtr {
-        value: LocalId,
-    },
     DllOpen {
         path: LocalId,
     },
@@ -825,7 +822,6 @@ impl Constructor {
                         value: map(value),
                         field_index: map(field_index),
                     },
-                    thir::Builtin::CGetPtr { value } => Op::CGetPtr { value: map(value) },
                     thir::Builtin::DllOpen { path } => Op::DllOpen { path: map(path) },
                     thir::Builtin::DllGetFunc {
                         dll,

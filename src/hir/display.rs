@@ -283,7 +283,6 @@ impl std::fmt::Display for Expr {
                 Builtin::CGetField { value, field_index } => {
                     write!(f, "c_get_field({}, {})", value.0, field_index.0)
                 }
-                Builtin::CGetPtr { value } => write!(f, "c_get_ptr({})", value.0),
                 Builtin::DllOpen { path } => write!(f, "dll_open({})", path.0),
                 Builtin::DllGetFunc {
                     dll,
