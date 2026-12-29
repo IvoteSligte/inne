@@ -3,7 +3,7 @@ use super::*;
 use utils::write_comma_separated;
 
 pub(super) struct Display<'hir, T> {
-    pub types: &'hir [TypeDef],
+    pub types: &'hir [EnumStruct],
     pub generic_names: &'hir [(SymbolId, Span)],
     pub value: T,
 }

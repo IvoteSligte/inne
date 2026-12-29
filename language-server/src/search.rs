@@ -99,8 +99,9 @@ pub fn global_find(main_func_id: FuncId, global: &Global, f: &mut impl FnMut(Spa
     }
 }
 
-pub fn type_def_find(type_def: &TypeDef, f: &mut impl FnMut(Span, Id, bool)) {
-    let TypeDef {
+pub fn type_def_find(type_def: &EnumStruct, f: &mut impl FnMut(Span, Id, bool)) {
+    let EnumStruct {
+        on_drop: _,
         id,
         source_id: _,
         name,

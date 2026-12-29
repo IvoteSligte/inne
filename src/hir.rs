@@ -50,7 +50,7 @@ impl FuncId {
 pub struct Hir {
     // funcs and types are ordered by their IDs (VarId, FuncId, TypeId)
     pub funcs: Vec<Func>,
-    pub types: Vec<TypeDef>,
+    pub types: Vec<EnumStruct>,
     pub globals: Vec<Global>,
     pub dependency_start_funcs: Vec<mir::Func>,
     pub main_func_id: FuncId,
@@ -163,7 +163,8 @@ pub struct FuncSignature<'hir> {
 }
 
 #[derive(Debug, Clone)]
-pub struct TypeDef {
+pub struct EnumStruct {
+    pub on_drop: Option<Spanned<FuncId>>,
     pub id: TypeId,
     pub source_id: SourceId,
     pub name: Name,
@@ -671,10 +672,15 @@ impl<'ast> Module<'ast> {
     }
 }
 
+#[derive(Default)]
+struct Attrs {
+    pub on_drop: Option<Spanned<FuncId>>,
+}
+
 struct Constructor<'ast> {
     // -- Outputs --
     funcs: Vec<Func>,
-    types: Vec<TypeDef>,
+    types: Vec<EnumStruct>,
     globals: Vec<Global>,
     next_func_index: usize,
     next_type_index: usize,
@@ -712,7 +718,7 @@ impl<'ast> Constructor<'ast> {
     pub fn map_ast_project(
         modules: Vec<Module<'ast>>,
         funcs: Vec<Func>,
-        types: Vec<TypeDef>,
+        types: Vec<EnumStruct>,
         globals: Vec<Global>,
         dependency_start_funcs: Vec<mir::Func>,
         main_func_symbol_id: SymbolId,
@@ -848,6 +854,8 @@ impl<'ast> Constructor<'ast> {
 
     /// This should be called before `Self::add_module_type_defs`.
     fn add_module_imports(&mut self, index: usize) {
+        // TODO: error when a module tries to import something from itself
+
         let Module { stmts, .. } = self.modules[index];
         self.swap_with_module(index);
         // Process imports.
@@ -986,7 +994,8 @@ impl<'ast> Constructor<'ast> {
             // Only add the first registered type when there are multiple.
             if name.1 == registered_span {
                 debug_assert_eq!(self.types.len(), type_id.get());
-                self.types.push(TypeDef {
+                self.types.push(EnumStruct {
+                    on_drop: None, // Set in map_module_stmts
                     id: type_id,
                     source_id: self.source_id,
                     name: *name,
@@ -1068,6 +1077,7 @@ impl<'ast> Constructor<'ast> {
     fn map_stmts(&mut self, stmts: &'ast [ast::Stmt]) -> Vec<Stmt> {
         let mut out_stmts = Vec::with_capacity(stmts.len());
         for stmt in stmts {
+            let mut attrs = self.collect_attrs(&stmt.attrs);
             match &stmt.kind {
                 ast::StmtKind::Func(ast::Func {
                     name,
@@ -1136,6 +1146,12 @@ impl<'ast> Constructor<'ast> {
                             name.1,
                         );
                         continue;
+                    }
+                    if let Some(on_drop) = attrs.on_drop.take() {
+                        let (type_id, span, _) = self.type_map.get(&name.0).unwrap();
+                        if *span == name.1 {
+                            self.types[type_id.get()].on_drop = Some(on_drop);
+                        }
                     }
                 }
                 ast::StmtKind::Import(ast::Import { path, items: _ }) => {
@@ -1258,6 +1274,13 @@ impl<'ast> Constructor<'ast> {
                         *span,
                     )));
                 }
+            }
+            // Attributes are taken when used, so those remaining could not be applied.
+            if attrs.on_drop.is_some() {
+                self.errors.add(
+                    "Attribute 'on_drop' can only be added to type definitions",
+                    get_stmt_span(stmt),
+                );
             }
         }
         out_stmts
@@ -1844,6 +1867,52 @@ impl<'ast> Constructor<'ast> {
     }
 
     #[must_use]
+    fn collect_attrs(&mut self, ast_attrs: &[ast::Attr]) -> Attrs {
+        let mut attrs = Attrs::default();
+
+        for ast::Attr { name, args } in ast_attrs {
+            macro_rules! set_attr {
+                ($name:ident, $value:expr) => {
+                    if attrs.$name.is_some() {
+                        self.errors.add(
+                            format!("Duplicate attribute '{}'", stringify!($name)),
+                            name.1,
+                        );
+                    } else {
+                        attrs.$name = Some($value);
+                    }
+                };
+            }
+            name.0.with(|name_str| match name_str {
+                "on_drop" => {
+                    if args.len() != 1 {
+                        self.errors.add(
+                            format!(
+                                "Attribute 'on_drop' takes one argument, but found {}",
+                                args.len(),
+                            ),
+                            name.1,
+                        );
+                        return;
+                    }
+                    let func_name = args[0];
+                    let Some((func_id, _, _)) = self.func_map.get(&func_name.0) else {
+                        self.errors
+                            .add(format!("Unknown function '{}'", func_name.0), func_name.1);
+                        return;
+                    };
+                    set_attr!(on_drop, (*func_id, func_name.1));
+                }
+                _ => {
+                    self.errors
+                        .add(format!("Unknown attribute '{name_str}'"), name.1);
+                }
+            })
+        }
+        attrs
+    }
+
+    #[must_use]
     fn add_local(&mut self, name: Name) -> (VarId, Option<VarId>) {
         let id = VarId(self.local_spans.len());
         self.local_spans.push(name.1);
@@ -1861,14 +1930,14 @@ impl<'ast> Constructor<'ast> {
             IntErrorKind::Empty => unreachable!("Empty integers should be impossible."),
             IntErrorKind::Zero => unreachable!("Zeroes should be allowed."),
             IntErrorKind::InvalidDigit => format!(
-                "not a decimal digit: '{}'",
+                "Not a decimal digit: '{}'",
                 input.chars().find(|c| !c.is_digit(10)).unwrap()
             ),
             IntErrorKind::PosOverflow => {
-                format!("integer value may not be greater than {}", Int::MAX)
+                format!("Integer value may not be greater than {}", Int::MAX)
             }
             IntErrorKind::NegOverflow => {
-                format!("integer value may not be smaller than {}", Int::MIN)
+                format!("Integer value may not be smaller than {}", Int::MIN)
             }
             _ => unimplemented!(),
         };
@@ -1885,6 +1954,31 @@ impl<'ast> Constructor<'ast> {
                 None
             }
         }
+    }
+}
+
+fn get_stmt_span(stmt: &ast::StmtKind) -> Span {
+    // TODO: improve this by using the spans of the keywords (requires adding SpannedStmt)
+    match stmt {
+        ast::StmtKind::Import(import) => import.path.1,
+        ast::StmtKind::Func(func) => func.name.1,
+        ast::StmtKind::EnumStruct(enum_struct) => enum_struct.name.1,
+        ast::StmtKind::Global(global) => global.name.1,
+        ast::StmtKind::VarDef(var_def) => var_def.name.1,
+        ast::StmtKind::Assign(assign) => assign.target.1.union(assign.value.1),
+        ast::StmtKind::If(r#if) => r#if.cond.1,
+        ast::StmtKind::Match(r#match) => r#match.expr.1,
+        ast::StmtKind::For(r#for) => r#for.var.1.union(r#for.iter.1),
+        ast::StmtKind::While(r#while) => r#while.cond.1,
+        ast::StmtKind::Loop(r#loop) => r#loop
+            .body
+            .first()
+            .map(|stmt| get_stmt_span(stmt))
+            .unwrap_or_else(|| todo!("Span for empty loop {{}}")),
+        ast::StmtKind::Expr((_, span))
+        | ast::StmtKind::Break(span)
+        | ast::StmtKind::Continue(span)
+        | ast::StmtKind::Return((_, span)) => *span,
     }
 }
 

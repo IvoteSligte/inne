@@ -4,7 +4,7 @@ use crate::{
     Context, Error, Errors, START_FUNC_NAME, StringSegment, SymbolId, TypedHir, typed_hir as thir,
 };
 
-pub use crate::typed_hir::{CType, FuncId, GlobalId, Type, TypeDef, TypeId};
+pub use crate::typed_hir::{CType, EnumStruct, FuncId, GlobalId, Type, TypeId};
 
 mod display;
 
@@ -30,11 +30,12 @@ pub struct TypeInfo {
     pub name: String,
     pub field_names: Vec<String>,
     pub variant_names: Vec<String>,
+    pub on_drop: Option<FuncId>,
 }
 
 // Requires an active context.
-impl From<&thir::TypeDef> for TypeInfo {
-    fn from(type_def: &thir::TypeDef) -> Self {
+impl From<&thir::EnumStruct> for TypeInfo {
+    fn from(type_def: &thir::EnumStruct) -> Self {
         TypeInfo {
             name: type_def.name.0.to_string(),
             field_names: type_def
@@ -47,6 +48,7 @@ impl From<&thir::TypeDef> for TypeInfo {
                 .iter()
                 .map(|variant| variant.name.0.to_string())
                 .collect(),
+            on_drop: type_def.on_drop.map(|(func_id, _)| func_id),
         }
     }
 }

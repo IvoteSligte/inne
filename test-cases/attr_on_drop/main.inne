@@ -1,0 +1,18 @@
+// Expected output:
+// Dropping fancy type with number 300
+// Dropping fancy type with number 200
+// Dropping fancy type with number 100
+
+@on_drop(drop_fancy_type)
+type FancyType {
+    number: int
+}
+
+func drop_fancy_type(fancy_type: ref FancyType) {
+    print("Dropping fancy type with number {fancy_type.number}")
+}
+
+// These should print "Dropping ..." in reverse order
+FancyType:{ number: 100 }
+FancyType:{ number: 200 }
+FancyType:{ number: 300 }

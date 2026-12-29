@@ -2,13 +2,15 @@ use std::{collections::HashMap, ops::Deref};
 
 pub use crate::hir::{
     Assign, AssignOp, Binary, BinaryOp, Block, Builtin, CType, Call, Choice, EmptyList, EmptyMap,
-    EnumStructLiteral, Expr, Field, FieldLiteral, For, FormatString, Func, FuncBody, FuncId,
-    FuncSignature, GenericId, Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop, Map,
-    Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type, TypeDef,
+    EnumStruct, EnumStructLiteral, Expr, Field, FieldLiteral, For, FormatString, Func, FuncBody,
+    FuncId, FuncSignature, GenericId, Global, GlobalId, GlobalValue, Hir, If, Index, List, Loop,
+    Map, Match, MatchArm, Member, Name, Pair, Param, Pattern, Range, SpannedExpr, Stmt, Type,
     TypeId, Unary, UnaryOp, VarDef, VarId, Variant, VariantLiteral, While,
 };
 
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, mir};
+
+// TODO: detect an EnumStruct being created in its own on_drop function (which causes infinite recursion)
 
 mod display;
 mod generic;
@@ -21,7 +23,7 @@ use generic::*;
 #[derive(Clone)]
 pub struct TypedHir {
     pub funcs: Vec<Func>,
-    pub types: Vec<TypeDef>,
+    pub types: Vec<EnumStruct>,
     pub globals: Vec<Global>,
     pub dependency_start_funcs: Vec<mir::Func>,
     pub main_func_id: FuncId,
@@ -127,7 +129,7 @@ struct TypeChecker<'hir> {
 
     // --- Inputs ---
     func_signatures: &'hir [FuncSignature<'hir>],
-    types: &'hir [TypeDef],
+    types: &'hir [EnumStruct],
 
     // --- Globals ---
     // Gradually filled as globals are type-checked.
@@ -174,12 +176,24 @@ impl<'hir> TypeChecker<'hir> {
 
     /// Checks the type definitions in the HIR.
     fn check_types(&mut self) {
-        for type_def in self.types {
-            self.with_generics(&type_def.generics, |_self| {
-                for field in &type_def.fields {
+        for EnumStruct {
+            on_drop,
+            id: type_id,
+            source_id: _,
+            name,
+            generics,
+            fields,
+            variants,
+        } in self.types
+        {
+            self.with_generics(generics, |_self| {
+                if let Some(on_drop) = on_drop {
+                    _self.check_on_drop_func(*on_drop, *type_id, *name, generics.len());
+                }
+                for field in fields {
                     _self.check_type(&field.r#type);
                 }
-                for variant in &type_def.variants {
+                for variant in variants {
                     if let Some(payload) = &variant.payload {
                         _self.check_type(payload);
                     }
@@ -347,7 +361,7 @@ impl<'hir> TypeChecker<'hir> {
         arm: &mut MatchArm,
         used_variants: &mut [Option<Span>],
         generics: &Vec<Type>,
-        type_def: &TypeDef,
+        type_def: &EnumStruct,
     ) {
         let variants = &type_def.variants;
         let MatchArm { pattern, body } = arm;
@@ -1282,6 +1296,55 @@ impl<'hir> TypeChecker<'hir> {
         let value = f(self);
         self.current_generics = &[];
         value
+    }
+
+    fn check_on_drop_func(
+        &mut self,
+        (func_id, span): Spanned<FuncId>,
+        type_id: TypeId,
+        name: Name,
+        num_generics: usize,
+    ) {
+        let func = &self.func_signatures[func_id.get()];
+        if func.params.len() != 1 {
+            self.errors.add(
+                format!(
+                    "'on_drop' functions take one argument: a ref to the value being dropped, but found {}",
+                    func.params.len(),
+                ),
+                span,
+            );
+            return;
+        }
+        let param_type = &func.params[0].r#type.0;
+        let matches = match param_type {
+            Type::Ref(r#type) => match r#type.deref() {
+                Type::Named { id, generics } => *id == type_id && generics.len() == num_generics,
+                _ => false,
+            },
+            _ => false,
+        };
+        if !matches {
+            // "<?, ?>" for num_generics == 2
+            let mut generics = String::new();
+            if num_generics > 0 {
+                generics.push('<');
+                for i in 0..num_generics {
+                    if i > 0 {
+                        generics.push_str(", ");
+                    }
+                    generics.push('?');
+                }
+                generics.push('>')
+            }
+            self.errors.add(
+                format!(
+                    "The 'on_drop' function must take 'ref {}{}'",
+                    name.0, generics
+                ),
+                span,
+            )
+        }
     }
 
     #[must_use]

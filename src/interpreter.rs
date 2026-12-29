@@ -650,15 +650,17 @@ impl<'ir> Interpreter<'ir> {
         }
         // Execute code in stack frame.
         f(self);
+
+        // Drop stack values in reverse so that objects created later are dropped first,
+        // which tends to be what people expect.
+        //
+        // The return value at index 0 should be dropped by the caller.
+        for local_id in (1..self.frame_end - self.frame_start).rev().map(LocalId) {
+            self.drop_value_or_ptr(local_id);
+        }
         // Pop stack frame.
         self.frame_start = prev_frame_start;
         self.frame_end = prev_frame_end;
-        // Drop stack values in reverse so that objects created later are dropped first,
-        // which tends to be what people expect.
-        self.stack[self.frame_end..]
-            .iter_mut()
-            .rev()
-            .for_each(|item| *item = NOTHING);
     }
 
     /// `return_value_index` is the index on the stack at which to place the return value.
@@ -752,6 +754,7 @@ impl<'ir> Interpreter<'ir> {
             Value::EnumStruct(ptr) => {
                 let value = ptr.borrow();
                 let TypeInfo {
+                    on_drop: _,
                     name,
                     field_names,
                     variant_names,
@@ -823,6 +826,32 @@ impl<'ir> Interpreter<'ir> {
             }
             write!(f, "]")
         }
+    }
+
+    fn drop_value_or_ptr(&mut self, local_id: LocalId) {
+        let abs_id = self.frame_start + local_id.get();
+        let value_or_ptr = &mut self.stack[abs_id];
+        match value_or_ptr {
+            ValueOrPtr::Value(Value::EnumStruct(ptr)) => {
+                // The Rc is unwrapped, which assumes it is uniquely owned.
+                // This is fine, because Inne values are always uniquely owned unless
+                // there are pointers to them, and values outlives pointers to them,
+                // so they should be uniquely owned when dropped.
+                let enum_struct = value::Ptr::get_mut(ptr).unwrap().get_mut();
+                let type_info = &self.types[enum_struct.type_id.get()];
+
+                if let Some(func_id) = type_info.on_drop {
+                    self.call_func(func_id, &[todo!()], abs_id);
+                }
+            }
+            // Builtin types do not have 'on_drop' callbacks.
+            ValueOrPtr::Value(_) => {}
+
+            // 'on_drop' callbacks are only executed when values are dropped.
+            // This is fine, because pointers to values are always dropped before values themselves.
+            _ => {}
+        }
+        self.stack[abs_id] = NOTHING;
     }
 
     fn apply_to_value<T>(&self, value_or_ptr: &ValueOrPtr, func: impl FnOnce(&Value) -> T) -> T {

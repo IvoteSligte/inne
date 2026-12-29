@@ -82,7 +82,7 @@ impl From<Constant> for Value {
     }
 }
 
-type Ptr<T> = Rc<RefCell<T>>;
+pub type Ptr<T> = Rc<RefCell<T>>;
 
 pub type List = Vec<Value>;
 // TODO: have Map preserve insertion order (and just use a hashmap internally)
