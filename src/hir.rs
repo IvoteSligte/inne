@@ -1415,8 +1415,8 @@ impl<'ast> Constructor<'ast> {
                 self.cycle_checker.link_to(DefId::Func(*func_id));
                 check_arg_count!(
                     *num_params,
-                    "The function '{}' {} takes {} parameters, but found {}",
-                    name_str, num_params, args.len()
+                    "The function '{name_str}' {} takes {num_params} parameters, but found {}",
+                    args.len()
                 );
                 return Expr::Call(Call {
                     name,
