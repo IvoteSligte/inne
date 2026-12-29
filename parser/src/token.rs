@@ -120,6 +120,7 @@ impl Token {
                 | Not
                 | And
                 | Or
+                | As
                 | Eq
                 | PlusEq
                 | MinusEq
