@@ -6,7 +6,10 @@ use crate::{
 
 pub use crate::typed_hir::{CType, EnumStruct, FuncId, GlobalId, Type, TypeId};
 
+mod builder;
 mod display;
+
+use builder::FuncBuilder;
 
 // TODO: reachability analysis
 //       - check that non-void functions always return
@@ -81,7 +84,7 @@ use Target::*;
 #[derive(Debug, Clone)]
 pub struct Func {
     pub name: String,
-    /// Stack space (in number of values) used by this function.    
+    /// Stack space (in number of values) used by this function.
     pub stack_space: usize,
     /// The basic blocks of the function.
     /// This is always at least 1 because the function has a return block.
@@ -415,17 +418,22 @@ impl Constructor {
         loop_block_ids: Option<(BlockId, BlockId)>,
         builder: &mut FuncBuilder,
     ) {
+        macro_rules! map_expr {
+            ($expr:expr, $target:expr) => {
+                self.map_expr(&$expr.0, $target, builder)
+            };
+        }
         for stmt in stmts {
             match stmt {
                 thir::Stmt::VarDef(thir::VarDef { id, name: _, value }) => {
-                    self.map_expr(&value.0, To(*id), builder);
+                    map_expr!(value, To(*id));
                 }
                 thir::Stmt::Expr(expr) => {
-                    self.map_expr(&expr.0, New, builder);
+                    map_expr!(expr, New);
                 }
                 thir::Stmt::Assign(thir::Assign { op, target, value }) => {
-                    let target_id = self.map_expr(&target.0, New, builder);
-                    let mut value_id = self.map_expr(&value.0, New, builder);
+                    let target_id = map_expr!(target, New);
+                    let mut value_id = map_expr!(value, New);
 
                     use thir::AssignOp::*;
                     if op.0 != Assign {
@@ -455,7 +463,7 @@ impl Constructor {
                 thir::Stmt::If(thir::If { choices, r#else }) => {
                     let end_block_id = builder.create_block();
                     for (i, thir::Choice { cond, then }) in choices.iter().enumerate() {
-                        let cond_id = self.map_expr(&cond.0, New, builder);
+                        let cond_id = map_expr!(cond, New);
                         let next_block_id = if i + 1 == choices.len() && r#else.is_none() {
                             end_block_id
                         } else {
@@ -473,7 +481,7 @@ impl Constructor {
                     }
                 }
                 thir::Stmt::Match(thir::Match { expr, arms }) => {
-                    let expr_id = self.map_expr(&expr.0, New, builder);
+                    let expr_id = map_expr!(expr, New);
                     let end_block_id = if arms.is_empty() {
                         // There is no branch if there are no match arms,
                         // so there is no 'end' block either.
@@ -530,7 +538,7 @@ impl Constructor {
                     // - body -> next
                     let end_block_id = builder.create_block();
                     // Init block
-                    let into_iter_id = self.map_expr(&iter.0, New, builder);
+                    let into_iter_id = map_expr!(iter, New);
                     let iter_id = builder.push_op(Op::IntoIter(into_iter_id), New);
                     let next_block_id = builder.create_block();
                     builder.jump_to(next_block_id);
@@ -557,7 +565,7 @@ impl Constructor {
                     let cond_block_id = builder.create_block();
                     builder.jump_to(cond_block_id);
                     // Cond block
-                    let cond_id = self.map_expr(&cond.0, New, builder);
+                    let cond_id = map_expr!(cond, New);
                     let body_block_id = builder.create_block();
                     builder.cond_jump_to(cond_id, body_block_id, end_block_id);
                     // Body block
@@ -601,7 +609,7 @@ impl Constructor {
                         // TODO: get rid of Assign here and just set the expr Target to LocalId::RETURN_VALUE
                         let target_id =
                             builder.push_op(Op::PointToLocal(LocalId::RETURN_VALUE), New);
-                        let value_id = self.map_expr(&value.0, New, builder);
+                        let value_id = map_expr!(value, New);
                         let _ = builder.push_op(
                             Op::Assign {
                                 target: target_id,
@@ -625,10 +633,16 @@ impl Constructor {
         target: Target,
         builder: &mut FuncBuilder,
     ) -> LocalId {
+        macro_rules! map {
+            ($expr:expr) => {
+                self.map_expr(&$expr.0, New, builder)
+            };
+        }
+        let mut map = |arg: &thir::SpannedExpr| map!(arg);
         match expr {
             thir::Expr::Binary(thir::Binary { op, left, right }) => {
-                let left_id = self.map_expr(&left.0, New, builder);
-                let right_id = self.map_expr(&right.0, New, builder);
+                let left_id = map(left);
+                let right_id = map(right);
                 use thir::BinaryOp::*;
                 let args = Binary {
                     left: left_id,
@@ -652,7 +666,7 @@ impl Constructor {
                 builder.push_op(op, target)
             }
             thir::Expr::Unary(thir::Unary { op, expr }) => {
-                let expr_id = self.map_expr(&expr.0, New, builder);
+                let expr_id = map(expr);
                 use thir::UnaryOp::*;
                 let op = match op.0 {
                     Neg => Op::Neg,
@@ -665,10 +679,7 @@ impl Constructor {
                 func_id,
                 args,
             }) => {
-                let arg_ids = args
-                    .iter()
-                    .map(|arg| self.map_expr(&arg.0, New, builder))
-                    .collect();
+                let arg_ids = args.iter().map(map).collect();
                 builder.push_op(
                     Op::Call {
                         func_id: *func_id,
@@ -684,16 +695,13 @@ impl Constructor {
             thir::Expr::String(string) => builder.push_string(*string, target),
             thir::Expr::Char(char) => builder.push_constant(Constant::Char(*char), target),
             thir::Expr::Range(thir::Range { start, end }) => {
-                let start = self.map_expr(&start.0, New, builder);
-                let end = self.map_expr(&end.0, New, builder);
+                let start = map(start);
+                let end = map(end);
                 builder.push_op(Op::Range { start, end }, target)
             }
             thir::Expr::EmptyList(_) => builder.push_op(Op::List(Vec::new()), target),
             thir::Expr::List(thir::List { elements }) => {
-                let elements = elements
-                    .iter()
-                    .map(|elem| self.map_expr(&elem.0, New, builder))
-                    .collect();
+                let elements = elements.iter().map(map).collect();
                 builder.push_op(Op::List(elements), target)
             }
             thir::Expr::EmptyMap(_) => builder.push_op(Op::Map(Vec::new()), target),
@@ -701,16 +709,22 @@ impl Constructor {
                 let pairs = pairs
                     .iter()
                     .map(|pair| Pair {
-                        key: self.map_expr(&pair.key.0, New, builder),
-                        value: self.map_expr(&pair.value.0, New, builder),
+                        key: map(&pair.key),
+                        value: map(&pair.value),
                     })
                     .collect();
                 builder.push_op(Op::Map(pairs), target)
             }
             thir::Expr::Index(thir::Index { expr, index }) => {
-                let expr = self.map_expr(&expr.0, New, builder);
-                let index = self.map_expr(&index.0, New, builder);
-                builder.push_op(Op::PointToIndex { collection: expr, index }, target)
+                let expr = map(expr);
+                let index = map(index);
+                builder.push_op(
+                    Op::PointToIndex {
+                        collection: expr,
+                        index,
+                    },
+                    target,
+                )
             }
             thir::Expr::EnumStructLiteral(thir::EnumStructLiteral {
                 type_id,
@@ -725,15 +739,10 @@ impl Constructor {
                          payload,
                      }| Variant {
                         index: *index,
-                        payload: payload
-                            .as_ref()
-                            .map(|payload| self.map_expr(&payload.0, New, builder)),
+                        payload: payload.as_ref().map(|payload| map(payload)),
                     },
                 );
-                let fields = fields
-                    .iter()
-                    .map(|field| self.map_expr(&field.value.0, New, builder))
-                    .collect();
+                let fields = fields.iter().map(|field| map(&field.value)).collect();
                 builder.push_op(
                     Op::EnumStruct {
                         type_id: *type_id,
@@ -750,7 +759,7 @@ impl Constructor {
                 member: _,
             }) => {
                 debug_assert_ne!(*field_index, usize::MAX, "Unset field_index reached MIR");
-                let expr_id = self.map_expr(&expr.0, New, builder);
+                let expr_id = map(expr);
                 builder.push_op(
                     Op::Member {
                         expr: expr_id,
@@ -763,7 +772,7 @@ impl Constructor {
                 let mut args = Vec::with_capacity(2 * segments.len() + 1);
                 for (text, expr) in segments {
                     args.push(builder.push_string(text.0, New));
-                    args.push(self.map_expr(&expr.0, New, builder));
+                    args.push(map!(expr));
                 }
                 if !end_text.0.is_empty() {
                     args.push(builder.push_string(end_text.0, New));
@@ -780,7 +789,6 @@ impl Constructor {
             }
             thir::Expr::Global(id) => builder.push_op(Op::Global(*id), target),
             thir::Expr::Builtin(builtin) => {
-                let mut map = |arg: &thir::SpannedExpr| self.map_expr(&arg.0, New, builder);
                 let op = match builtin {
                     thir::Builtin::Print { args } => Op::Print {
                         args: args.iter().map(map).collect(),
@@ -842,179 +850,6 @@ impl Constructor {
             thir::Expr::Unknown => {
                 unreachable!("Found typed_hir::Expr::Unknown while trying to construct MIR")
             }
-        }
-    }
-}
-
-// TODO: merge with Constructor
-struct FuncBuilder {
-    /// Function name.
-    name: String,
-    /// Counter for the number of locals in this function.
-    num_locals: usize,
-    /// Total number of blocks, including partial ones.
-    num_blocks: usize,
-    current_block: (BlockId, Vec<Stmt>),
-    queued_blocks: HashMap<BlockId, Vec<Stmt>>,
-    finished_blocks: Vec<(BlockId, Block)>,
-}
-
-impl FuncBuilder {
-    pub fn new(name: SymbolId, num_declared_locals: usize) -> Self {
-        Self {
-            name: name.to_string(),
-            num_locals: 1 + num_declared_locals, // The return value and VarDecl locals exists at the start.
-            num_blocks: 1,                       // Only the current block exists at the start.
-            current_block: (BlockId(0), Vec::new()),
-            queued_blocks: HashMap::new(),
-            finished_blocks: Vec::new(),
-        }
-    }
-
-    /// Creates a local for a statement without requiring a body.
-    pub fn create_local(&mut self) -> LocalId {
-        let id = LocalId(self.num_locals);
-        self.num_locals += 1;
-        id
-    }
-
-    #[must_use]
-    pub fn push_op(&mut self, op: Op, target: Target) -> LocalId {
-        debug_assert_ne!(self.current_block.0, BlockId::FINISHED);
-        let local_id = match target {
-            New => self.create_local(),
-            To(var_id) => var_to_local(var_id),
-        };
-        self.current_block.1.push(Stmt { local_id, op });
-        local_id
-    }
-
-    #[must_use]
-    pub fn push_constant(&mut self, value: Constant, target: Target) -> LocalId {
-        self.push_op(Op::Constant(value), target)
-    }
-
-    #[must_use]
-    pub fn push_string(&mut self, text: StringSegment, target: Target) -> LocalId {
-        self.push_op(
-            Op::Constant(text.with_chars(|chars| Constant::List {
-                elements: chars.map(Constant::Char).collect(),
-                is_string: true,
-            })),
-            target,
-        )
-    }
-
-    /// Creates a new block and returns its ID, but does not enter it.
-    pub fn create_block(&mut self) -> BlockId {
-        let id = BlockId(self.num_blocks);
-        debug_assert!(id != BlockId::FINISHED);
-        self.num_blocks += 1;
-        self.queued_blocks.insert(id, Vec::new());
-        id
-    }
-
-    /// Pushes an unconditional jump to `block_id` and also moves to it.
-    pub fn jump_to(&mut self, block_id: BlockId) {
-        debug_assert_ne!(self.current_block.0, block_id);
-        self.push_jump(block_id, block_id);
-    }
-
-    /// Moves the cursor to `move_to_block_id` after pushing a jump to `target_block_id`.
-    /// Does not push the jump (but still moves the cursor) if the current block is finished.
-    pub fn push_jump(&mut self, target_block_id: BlockId, move_to_block_id: BlockId) {
-        debug_assert_ne!(self.current_block.0, move_to_block_id);
-        let (id, stmts) = std::mem::replace(
-            &mut self.current_block,
-            self.queued_blocks.remove_entry(&move_to_block_id).unwrap(),
-        );
-        if id != BlockId::FINISHED {
-            let block = Block {
-                stmts,
-                branch: Branch::Jump(target_block_id),
-            };
-            self.finished_blocks.push((id, block));
-        }
-    }
-
-    /// Moves the cursor to `true_id` after pushing a conditional jump to either `true_id` or `false_id`.
-    /// Does not push the jump (but still moves the cursor) if the current block is finished.
-    pub fn cond_jump_to(&mut self, cond: LocalId, true_id: BlockId, false_id: BlockId) {
-        // Negates the condition because that tends to keep the MIR stmt ordering the same as in HIR.
-        // NOTE: The Not needs to be pushed before replacing the current block.
-        let not_cond = if self.current_block.0 != BlockId::FINISHED {
-            self.push_op(Op::Not(cond), New)
-        } else {
-            LocalId(usize::MAX) // Not actually used, but satisfies the compiler.
-        };
-        let (id, stmts) = std::mem::replace(
-            &mut self.current_block,
-            self.queued_blocks.remove_entry(&true_id).unwrap(),
-        );
-        if id != BlockId::FINISHED {
-            let block = Block {
-                stmts,
-                branch: Branch::Cond {
-                    cond: not_cond,
-                    true_target: false_id, // false_id because the condition is negated
-                    false_target: true_id,
-                },
-            };
-            self.finished_blocks.push((id, block));
-        }
-    }
-
-    /// Finishes the current block and then moves the builder into the FINISHED state.
-    /// This means that further writes should not be performed without moving
-    /// the cursor to a different block first.
-    /// If there current block is already finished, then this does nothing.
-    pub fn finish_block(&mut self, branch: Branch) {
-        if self.current_block.0 != BlockId::FINISHED {
-            let (id, stmts) =
-                std::mem::replace(&mut self.current_block, (BlockId::FINISHED, Vec::new()));
-            let block = Block { stmts, branch };
-            self.finished_blocks.push((id, block));
-        }
-    }
-
-    pub fn build(mut self) -> Func {
-        debug_assert!(self.current_block.1.is_empty());
-        debug_assert!(!self.queued_blocks.contains_key(&BlockId::FINISHED));
-        debug_assert!(self.queued_blocks.is_empty());
-
-        // Replace placeholder block IDs with new ones now that their final positions are known.
-        {
-            let mut id_map = Vec::from_iter(std::iter::repeat_n(
-                BlockId(usize::MAX),
-                self.finished_blocks.len(),
-            ));
-            for (new_id, (old_id, _)) in self.finished_blocks.iter().enumerate() {
-                debug_assert_ne!(*old_id, BlockId::FINISHED);
-                id_map[old_id.get()] = BlockId(new_id);
-            }
-            for (_, block) in &mut self.finished_blocks {
-                match &mut block.branch {
-                    Branch::Jump(target) => *target = id_map[target.get()],
-                    Branch::Cond {
-                        cond: _,
-                        true_target,
-                        false_target,
-                    } => {
-                        *true_target = id_map[true_target.get()];
-                        *false_target = id_map[false_target.get()];
-                    }
-                    Branch::Return => {}
-                }
-            }
-        }
-        Func {
-            name: self.name,
-            stack_space: self.num_locals,
-            blocks: self
-                .finished_blocks
-                .into_iter()
-                .map(|(_, block)| block)
-                .collect(),
         }
     }
 }
