@@ -407,15 +407,18 @@ impl<'ir> Interpreter<'ir> {
                 .into(),
             Op::Deref(local_id) => self.deref_ptr(*local_id).into(),
             Op::Global(global_id) => match &self.stack[global_id.get()] {
+                // Shallow copy, since the value cannot be mutated anyway.
                 ValueOrPtr::Value(value) => value.clone().into(),
                 _ => unreachable!(),
             },
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
             Op::Nothing => Value::Nothing.into(),
+            Op::Drop(local_id) => {
+                self.drop_value_ptr(*local_id);
+                NOTHING
+            }
             Op::ToChar(local_id) => {
-                let &Value::Int(int) = self.get_local(*local_id) else {
-                    unreachable!()
-                };
+                let_unwrap!(Value::Int(int) = self.take_local(*local_id));
                 let Ok(u32) = int.try_into() else {
                     panic!("Cannot convert out-of-bounds int '{int}' to 'char'");
                 };
@@ -641,12 +644,9 @@ impl<'ir> Interpreter<'ir> {
         // Execute code in stack frame.
         f(self);
 
-        // Drop stack values in reverse so that objects created later are dropped first,
-        // which tends to be what people expect.
-        //
-        // The return value at index 0 should be dropped by the caller.
-        for local_id in (1..self.frame_end - self.frame_start).rev().map(LocalId) {
-            self.drop_value_or_ptr(local_id);
+        // Clean up the stack to make debugging the compiler easier.
+        for value_or_ptr in &mut self.stack[self.frame_start..self.frame_end] {
+            *value_or_ptr = NOTHING;
         }
         // Pop stack frame.
         self.frame_start = prev_frame_start;
@@ -809,10 +809,9 @@ impl<'ir> Interpreter<'ir> {
         }
     }
 
-    fn drop_value_or_ptr(&mut self, local_id: LocalId) {
-        let abs_id = self.frame_start + local_id.get();
-        let value_or_ptr = &mut self.stack[abs_id];
-        match value_or_ptr {
+    fn drop_value_ptr(&mut self, ptr_local_id: LocalId) {
+        let_unwrap!(&ValueOrPtr::Ptr(abs_id) = self.get_local_or_ptr(ptr_local_id));
+        match &mut self.stack[abs_id] {
             ValueOrPtr::Value(Value::EnumStruct(ptr)) => {
                 // The Rc is unwrapped, which assumes it is uniquely owned.
                 // This is fine, because Inne values are always uniquely owned unless
@@ -822,7 +821,7 @@ impl<'ir> Interpreter<'ir> {
                 let type_info = &self.types[enum_struct.type_id.get()];
 
                 if let Some(func_id) = type_info.on_drop {
-                    self.call_func(func_id, &[todo!()], abs_id);
+                    self.call_func(func_id, &[ptr_local_id], abs_id);
                 }
             }
             // Builtin types do not have 'on_drop' callbacks.

@@ -241,6 +241,7 @@ impl std::fmt::Display for Stmt {
             Global(id) => write!(f, "g_{id}"),
             ProjectDir { path } => write!(f, "ProjectDir({path:?})"),
             Nothing => f.write_str("Nothing"),
+            Drop(id) => write!(f, "Drop(_{id})"),
             ToChar(id) => write!(f, "ToChar(_{id})"),
             ToInt(id) => write!(f, "ToInt(_{id})"),
             ToC { value, c_type } => write!(f, "ToC(_{value}, {c_type})"),

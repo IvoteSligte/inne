@@ -1,0 +1,13 @@
+// Expected output:
+// Dropping
+
+@on_drop(drop_watcher)
+type Watcher {}
+
+func drop_watcher(watcher: ref Watcher) {
+    print("Dropping")
+}
+
+print(Watcher:{})
+
+

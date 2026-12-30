@@ -58,6 +58,17 @@ impl FuncBuilder {
         )
     }
 
+    pub fn push_drop(&mut self, local_id: LocalId) {
+        let ref_local_id = self.push_op(Op::PointToLocal(local_id), New);
+        let _ = self.push_op(Op::Drop(ref_local_id), New);
+    }
+
+    pub fn push_drops(&mut self, local_ids: &[LocalId]) {
+        for local_id in local_ids.iter().rev() {
+            self.push_drop(*local_id);
+        }
+    }
+
     /// Creates a new block and returns its ID, but does not enter it.
     pub fn create_block(&mut self) -> BlockId {
         let id = BlockId(self.num_blocks);

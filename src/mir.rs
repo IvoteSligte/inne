@@ -215,6 +215,7 @@ pub enum Op {
         path: String,
     },
     Nothing,
+    Drop(LocalId),
     ToChar(LocalId),
     ToInt(LocalId),
     ToC {
@@ -390,7 +391,7 @@ impl Constructor {
             thir::FuncBody::Compiled(func) => return func.clone(),
         };
         let mut builder = FuncBuilder::new(func.name.0, func.num_locals);
-        self.map_scope(stmts, None, &mut builder);
+        self.map_scope(stmts, None, None, &mut builder);
         builder.finish_block(Branch::Return);
         builder.build()
     }
@@ -416,20 +417,29 @@ impl Constructor {
         &mut self,
         stmts: &'thir [thir::Stmt],
         loop_block_ids: Option<(BlockId, BlockId)>,
+        parent_scope: Option<&Scope<'_>>,
         builder: &mut FuncBuilder,
     ) {
+        // FIXME: also drop owned values passed to builtins
+
         macro_rules! map_expr {
             ($expr:expr, $target:expr) => {
                 self.map_expr(&$expr.0, $target, builder)
             };
         }
+        let mut scope = Scope {
+            parent: parent_scope,
+            drop_locals: Vec::new(),
+        };
         for stmt in stmts {
             match stmt {
                 thir::Stmt::VarDef(thir::VarDef { id, name: _, value }) => {
-                    map_expr!(value, To(*id));
+                    let local_id = map_expr!(value, To(*id));
+                    scope.drop_locals.push(local_id);
                 }
                 thir::Stmt::Expr(expr) => {
-                    map_expr!(expr, New);
+                    let local_id = map_expr!(expr, New);
+                    scope.drop_locals.push(local_id);
                 }
                 thir::Stmt::Assign(thir::Assign { op, target, value }) => {
                     let target_id = map_expr!(target, New);
@@ -452,6 +462,9 @@ impl Constructor {
                         }(args);
                         value_id = builder.push_op(op, New);
                     }
+                    // Explicitly drop value to be overwritten.
+                    builder.push_drop(target_id);
+                    // Actually assign to the stack.
                     let _ = builder.push_op(
                         Op::Assign {
                             target: target_id,
@@ -472,11 +485,11 @@ impl Constructor {
                         // If the condition is false, skip its 'then' block.
                         let body_block_id = builder.create_block();
                         builder.cond_jump_to(cond_id, body_block_id, next_block_id);
-                        self.map_scope(then, loop_block_ids, builder);
+                        self.map_scope(then, loop_block_ids, Some(&mut scope), builder);
                         builder.push_jump(end_block_id, next_block_id);
                     }
                     if let Some(r#else) = r#else {
-                        self.map_scope(r#else, loop_block_ids, builder);
+                        self.map_scope(r#else, loop_block_ids, Some(&mut scope), builder);
                         builder.jump_to(end_block_id);
                     }
                 }
@@ -519,7 +532,7 @@ impl Constructor {
                                 if let Some((var_id, _)) = payload {
                                     let _ = builder.push_op(Op::GetPayload(expr_id), To(*var_id));
                                 }
-                                self.map_scope(body, loop_block_ids, builder);
+                                self.map_scope(body, loop_block_ids, Some(&mut scope), builder);
                                 builder.push_jump(end_block_id, next_block_id);
                             }
                         }
@@ -554,7 +567,12 @@ impl Constructor {
                     let body_block_id = builder.create_block();
                     builder.cond_jump_to(cond_id, body_block_id, end_block_id);
                     // Body block
-                    self.map_scope(body, Some((next_block_id, end_block_id)), builder);
+                    self.map_scope(
+                        body,
+                        Some((next_block_id, end_block_id)),
+                        Some(&mut scope),
+                        builder,
+                    );
                     builder.push_jump(next_block_id, end_block_id);
                 }
                 thir::Stmt::While(thir::While { cond, body }) => {
@@ -569,7 +587,12 @@ impl Constructor {
                     let body_block_id = builder.create_block();
                     builder.cond_jump_to(cond_id, body_block_id, end_block_id);
                     // Body block
-                    self.map_scope(body, Some((cond_block_id, end_block_id)), builder);
+                    self.map_scope(
+                        body,
+                        Some((cond_block_id, end_block_id)),
+                        Some(&mut scope),
+                        builder,
+                    );
                     builder.push_jump(cond_block_id, end_block_id);
                 }
                 thir::Stmt::Loop(thir::Loop { body }) => {
@@ -579,11 +602,17 @@ impl Constructor {
                     let body_block_id = builder.create_block();
                     builder.jump_to(body_block_id);
                     // Body block
-                    self.map_scope(body, Some((body_block_id, end_block_id)), builder);
+                    self.map_scope(
+                        body,
+                        Some((body_block_id, end_block_id)),
+                        Some(&mut scope),
+                        builder,
+                    );
                     builder.push_jump(body_block_id, end_block_id);
                 }
                 thir::Stmt::Break(span) => match loop_block_ids {
                     Some((_, break_block_id)) => {
+                        builder.push_drops(&scope.drop_locals);
                         builder.finish_block(Branch::Jump(break_block_id));
                         // TODO: warn for unreachable code if there are stmts after this 'break'
                         break;
@@ -595,9 +624,10 @@ impl Constructor {
                 },
                 thir::Stmt::Continue(span) => match loop_block_ids {
                     Some((continue_block_id, _)) => {
+                        builder.push_drops(&scope.drop_locals);
                         builder.finish_block(Branch::Jump(continue_block_id));
                         // TODO: warn for unreachable code if there are stmts after this 'continue'
-                        break;
+                        return;
                     }
                     None => {
                         self.errors
@@ -618,13 +648,18 @@ impl Constructor {
                             New,
                         );
                     }
+                    let mut maybe_scope = Some(&scope);
+                    while let Some(scope) = maybe_scope {
+                        builder.push_drops(&scope.drop_locals);
+                        maybe_scope = scope.parent;
+                    }
                     builder.finish_block(Branch::Return);
                     // TODO: warn for unreachable code if there are stmts after this 'return'
                     break;
                 }
             }
         }
-        // TODO: drop declared variables that hold pointers
+        builder.push_drops(&scope.drop_locals);
     }
 
     fn map_expr<'thir>(
@@ -852,6 +887,12 @@ impl Constructor {
             }
         }
     }
+}
+
+struct Scope<'parent> {
+    parent: Option<&'parent Self>,
+    /// Locals that require explicit dropping.
+    drop_locals: Vec<LocalId>,
 }
 
 fn var_to_local(var_id: thir::VarId) -> LocalId {
