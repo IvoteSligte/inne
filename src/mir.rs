@@ -165,10 +165,6 @@ pub enum Op {
     },
     List(Vec<LocalId>),
     Map(Vec<Pair>),
-    Index {
-        expr: LocalId,
-        index: LocalId,
-    },
     /// Combined enum+struct type.
     EnumStruct {
         type_id: TypeId,
@@ -714,7 +710,7 @@ impl Constructor {
             thir::Expr::Index(thir::Index { expr, index }) => {
                 let expr = self.map_expr(&expr.0, New, builder);
                 let index = self.map_expr(&index.0, New, builder);
-                builder.push_op(Op::Index { expr, index }, target)
+                builder.push_op(Op::PointToIndex { collection: expr, index }, target)
             }
             thir::Expr::EnumStructLiteral(thir::EnumStructLiteral {
                 type_id,

@@ -592,7 +592,7 @@ impl<'hir> TypeChecker<'hir> {
                 end_text: _,
             }) => {
                 for (_, expr) in segments {
-                    let _ = self.check_expr(expr, DontCare);
+                    let _ = self.check_expr(expr, Immediate);
                 }
                 Type::string()
             }
@@ -973,7 +973,7 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Print { args } => {
                 // print(...) accepts any number of arguments of any type.
                 for arg in args {
-                    self.check_expr(arg, DontCare);
+                    self.check_expr(arg, Immediate);
                 }
                 Type::Nothing
             }

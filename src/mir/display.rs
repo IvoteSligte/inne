@@ -159,7 +159,7 @@ impl std::fmt::Display for Stmt {
                 }
                 f.write_str(")")
             }
-            Index { expr, index } => {
+            PointToIndex { collection: expr, index } => {
                 write!(f, "Index(_{expr}, _{index})")
             }
             Print { args } => {

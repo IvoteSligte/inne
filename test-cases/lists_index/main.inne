@@ -1,4 +1,4 @@
-// Typed empty lists, indexing, slicing, and indexed assignment.
+// Typed empty lists, indexing, and indexed assignment.
 
 var empty = [<int>]
 var numbers = [10, 20, 30, 40]
