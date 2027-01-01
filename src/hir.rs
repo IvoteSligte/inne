@@ -25,6 +25,8 @@ pub(crate) use display::Display;
 // TODO: warn for unused functions and types
 // TODO: error message context for variable accessed from a different scope
 
+// TODO: warn about duplicate map keys (e.g. { "key": 1, "key": 2, "key": 3 })
+
 utils::usize_newtype! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub VarId with Display

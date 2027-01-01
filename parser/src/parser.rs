@@ -588,12 +588,7 @@ impl<'tokens> Parser<'tokens> {
     fn map(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             s.delimited_by(BRACES, |s| {
-                let pairs = s.separated_by_default(|s| {
-                    let key = s.expr()?;
-                    let _ = s.take_if_eq(Token::Colon);
-                    let value = s.expr()?;
-                    Some(Pair { key, value })
-                });
+                let pairs = s.separated_by_default(|s| s.pair());
                 if pairs.is_empty()
                     && let Some((key_type, value_type)) = s
                         .delimited_by(ANGLES, |s| {
@@ -615,7 +610,27 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn type_literal(&mut self) -> Option<SpannedExpr> {
+    fn pair(&mut self) -> Option<Pair> {
+        // Both pairs and enum structs accept 'alpha:beta' syntax,
+        // so try parsing 'alpha' as var first and only try more complex
+        // expressions like enum struct when that fails.
+        self.atomic(|s| {
+            let key = s.var()?;
+            s.must("':'", |s| s.take_if_eq(Token::Colon))?;
+            let value = s.expr()?;
+            Some(Pair { key, value })
+        })
+        .or_else(|| {
+            self.atomic(|s| {
+                let key = s.expr()?;
+                s.must("':'", |s| s.take_if_eq(Token::Colon))?;
+                let value = s.must("value", |s| s.expr())?;
+                Some(Pair { key, value })
+            })
+        })
+    }
+
+    fn enum_struct_literal(&mut self) -> Option<SpannedExpr> {
         self.atomic_spanned(|s| {
             let name = s.ident()?;
             let variant = s.variant_literal_suffix();
@@ -686,7 +701,7 @@ impl<'tokens> Parser<'tokens> {
         self.call()
             .or_else(|| self.list())
             .or_else(|| self.map())
-            .or_else(|| self.type_literal())
+            .or_else(|| self.enum_struct_literal())
             .or_else(|| self.delimited_by(PARENS, Parser::expr).flatten())
             .or_else(|| self.format_string())
             .or_else(|| {
@@ -701,6 +716,13 @@ impl<'tokens> Parser<'tokens> {
                     })
                 })
             })
+    }
+
+    fn var(&mut self) -> Option<SpannedExpr> {
+        self.take_if_map(|token| match token {
+            Token::Ident(name) => Some(Expr::Var(name)),
+            _ => None,
+        })
     }
 
     fn index_or_member_or_atom(&mut self) -> Option<SpannedExpr> {

@@ -1352,7 +1352,11 @@ impl<'hir> TypeChecker<'hir> {
                     DisplayUnknownGenerics { num_generics }
                 ),
                 span,
-            )
+            );
+        }
+        if not_equal(&func.return_type.0, &Type::Nothing) {
+            self.errors
+                .add(format!("The 'on_drop' function must return nothing"), span);
         }
     }
 

@@ -452,11 +452,11 @@ impl Constructor {
                     // TODO: Make the IDs sorted, since the pointer currently points
                     // to a local ID after its own, which is a bit confusing.
                     let local_id = map_expr!(value, To(*id), Owned);
-                    scope.drop_locals.push(local_id);
+                    scope.drop_locals.push(local_id); // Drop at end of scope.
                 }
                 thir::Stmt::Expr(expr) => {
                     let local_id = map_expr!(expr, New, DontCare);
-                    scope.drop_locals.push(local_id);
+                    builder.push_drop(local_id); // Drop immediately.
                 }
                 thir::Stmt::Assign(thir::Assign { op, target, value }) => {
                     let target_id = map_expr!(target, New, Ref);

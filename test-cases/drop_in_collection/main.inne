@@ -1,0 +1,31 @@
+// Expected output:
+// Standalone drop
+// List drop
+// List drop
+// List drop
+// Map key drop
+// Map value drop
+// Map value drop
+// Map key drop
+// List drop
+
+@on_drop(drop_custom_type)
+type CustomType {
+    collection: string
+}
+
+func drop_custom_type(value: ref CustomType) {
+    print("{value.collection} drop")
+}
+
+CustomType:{ collection: "Standalone" }
+
+var element = CustomType:{ collection: "List" }
+[element, element, element]
+
+var key = CustomType:{ collection: "Map key" }
+var value = CustomType:{ collection: "Map value" }
+{ key: value }
+
+// The variables element, key, and value are also dropped at the end of the scope,
+// so their drop messages are printed another time.
