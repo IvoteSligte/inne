@@ -16,7 +16,6 @@ impl std::fmt::Display for Display<&Type> {
             Type::Bool => "bool",
             Type::Char => "char",
             Type::Range => "range",
-            Type::Ref(value) => return write!(f, "ref {}", Display(value.as_ref())),
             Type::List(element) if **element == Type::Char => "string",
             Type::List(element) => return write!(f, "list<{}>", Display(element.as_ref())),
             Type::Map { key, value } => {
@@ -214,16 +213,19 @@ impl std::fmt::Display for Expr {
                 write_comma_separated(f, pairs.iter())?;
                 f.write_str("}")
             }
-            Expr::Index(Index { expr, index }) => {
+            Expr::Index(Index { collection, index }) => {
                 f.write_str("(")?;
-                expr.0.fmt(f)?;
+                collection.0.fmt(f)?;
                 f.write_str("[")?;
                 index.0.fmt(f)?;
                 f.write_str("]")?;
                 f.write_str(")")
             }
             Expr::Range(Range { start, end }) => write!(f, "{}..{}", start.0, end.0),
-            Expr::Var(id) => write!(f, "_{id}"),
+            Expr::Var(Var {
+                id,
+                is_ref_param: _,
+            }) => write!(f, "_{id}"),
             Expr::Global(id) => write!(f, "g_{id}"),
             Expr::Int(int) => write!(f, "{int}"),
             Expr::Bool(bool) => write!(f, "{bool}"),
@@ -259,9 +261,6 @@ impl std::fmt::Display for Expr {
                 end_text.0.with_original(|original| f.write_str(original))?;
                 f.write_str("\"")
             }
-            Expr::VarRef(_) | Expr::Deref(_) | Expr::Copy(_) => {
-                unreachable!("VarRef, Deref, and Copy are only generated in the Typed-HIR stage.")
-            }
             Expr::Builtin(builtin) => match builtin {
                 Builtin::Print { args } => write_call(f, "print", args),
                 Builtin::Len { collection } => write_call(f, "len", [&**collection]),
@@ -269,6 +268,9 @@ impl std::fmt::Display for Expr {
                     write_call(f, "contains", [&**collection, &**key])
                 }
                 Builtin::Push { list, value } => write_call(f, "push", [&**list, &**value]),
+                Builtin::Insert { map, key, value } => {
+                    write_call(f, "insert", [&**map, &**key, &**value])
+                }
                 Builtin::RemoveAt { list, index } => {
                     write_call(f, "remove_at", [&**list, &**index])
                 }

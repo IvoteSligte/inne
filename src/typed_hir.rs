@@ -29,18 +29,16 @@ pub struct TypedHir {
     pub main_func_id: FuncId,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ownership {
     /// An argument passed by reference.
     ArgRef,
     /// An assignable value.
     Assignable,
-    /// A very cheap copy of a value that is immediately consumed.
-    Immediate,
     /// A non-reference value or a copy of a value.
     Owned,
     /// Anything goes.
-    DontCare,
+    Ignored,
 }
 
 use Ownership::*;
@@ -209,14 +207,14 @@ impl<'hir> TypeChecker<'hir> {
                 self.current_vars[id.get()] = r#type;
             }
             Stmt::Expr(expr) => {
-                self.check_expr(expr, DontCare);
+                self.check_expr(expr, Ignored);
             }
             Stmt::Assign(Assign {
                 op: (op, op_span),
                 target,
                 value,
             }) => {
-                let target_type = self.check_expr(target, Assignable).unref();
+                let target_type = self.check_expr(target, Assignable);
                 let value_type = self.check_expr(value, Owned);
                 if not_equal(&target_type, &value_type) {
                     self.errors.add(
@@ -245,7 +243,7 @@ impl<'hir> TypeChecker<'hir> {
             }
             Stmt::If(If { choices, r#else }) => {
                 for Choice { cond, then } in choices {
-                    let cond_type = self.check_expr(cond, Immediate);
+                    let cond_type = self.check_expr(cond, Owned);
                     if not_equal(&cond_type, &Type::Bool) {
                         let message = format!(
                             "If-conditions must be booleans ('bool'). Found '{}'",
@@ -320,7 +318,7 @@ impl<'hir> TypeChecker<'hir> {
                 self.check_stmts(body);
             }
             Stmt::While(While { cond, body }) => {
-                let cond_type = self.check_expr(cond, Immediate);
+                let cond_type = self.check_expr(cond, Owned);
                 if not_equal(&cond_type, &Type::Bool) {
                     let message = format!(
                         "While-conditions must be booleans ('bool'), but found '{}'",
@@ -439,6 +437,7 @@ impl<'hir> TypeChecker<'hir> {
         (expr, span): &mut SpannedExpr,
         required_ownership: Ownership,
     ) -> Type {
+        let mut is_ref = false;
         let r#type = match expr {
             Expr::Binary(binary) => self.check_binary((binary, *span)),
             Expr::Unary(unary) => self.check_unary((unary, *span)),
@@ -460,16 +459,17 @@ impl<'hir> TypeChecker<'hir> {
                 }
             }
             Expr::Map(map) => self.check_map((map, *span)),
-            Expr::Index(index) => self.check_index((index, *span)),
-            Expr::Member(member) => self.check_member((member, *span)),
-            Expr::Var(id) => {
-                let r#type = self.current_vars[id.get()].clone();
-                if !r#type.is_ref() {
-                    *expr = Expr::VarRef(*id);
-                    r#type.wrap_ref()
-                } else {
-                    r#type
-                }
+            Expr::Index(index) => {
+                is_ref = true;
+                self.check_index((index, *span))
+            }
+            Expr::Member(member) => {
+                is_ref = true;
+                self.check_member((member, *span))
+            }
+            Expr::Var(var) => {
+                is_ref = true;
+                self.current_vars[var.id.get()].clone()
             }
             Expr::Global(id) => self.globals[id.get()].clone(),
             Expr::Int(_) => Type::Int,
@@ -477,8 +477,8 @@ impl<'hir> TypeChecker<'hir> {
             Expr::String(_) => Type::string(),
             Expr::Char(_) => Type::Char,
             Expr::Range(Range { start, end }) => {
-                let start_type = self.check_expr(start, Immediate);
-                let end_type = self.check_expr(end, Immediate);
+                let start_type = self.check_expr(start, Owned);
+                let end_type = self.check_expr(end, Owned);
                 if not_equal(&start_type, &Type::Int) {
                     self.errors.add(
                         format!(
@@ -592,52 +592,31 @@ impl<'hir> TypeChecker<'hir> {
                 end_text: _,
             }) => {
                 for (_, expr) in segments {
-                    let _ = self.check_expr(expr, Immediate);
+                    let _ = self.check_expr(expr, Owned);
                 }
                 Type::string()
-            }
-            Expr::VarRef(_) | Expr::Deref(_) | Expr::Copy(_) => {
-                unreachable!(
-                    "VarRef, Deref, and Copy are only created during type checking and thus cannot be analysed during it."
-                )
             }
             Expr::Builtin(builtin) => self.check_builtin((builtin, *span)),
             Expr::Unknown => Type::UNKNOWN,
         };
-        match (required_ownership, r#type) {
-            (ArgRef, r#type @ Type::Ref(_)) => r#type,
-            (ArgRef, r#type) => {
-                self.errors.add(
-                    "Expected a reference as argument, but this cannot be converted into one. Declare it as a separate variable to fix this.",
-                    *span,
-                );
-                Type::Ref(Box::new(r#type))
-            }
-            (Assignable, r#type @ Type::Ref(_)) => r#type,
-            (Assignable, _) => {
-                self.errors.add(
-                    "The left side of an assignment must be a variable, list or map element, or struct field",
-                    *span,
-                );
-                Type::UNKNOWN.wrap_ref()
-            }
-            (Owned, Type::Ref(referenced_type)) => {
-                expr.wrap_in_place(Expr::Copy);
-                *referenced_type
-            }
-            (Owned, r#type) => r#type,
-            (Immediate, Type::Ref(referenced_type)) => {
-                expr.wrap_in_place(Expr::Deref);
-                *referenced_type
-            }
-            (Immediate, r#type) => r#type,
-            (DontCare, r#type) => r#type,
+        if required_ownership == ArgRef && !is_ref {
+            self.errors.add(
+                "Expected a reference as argument, but this cannot be converted into one. Define it as a separate variable to fix this",
+                *span,
+            );
         }
+        if required_ownership == Assignable && !is_ref {
+            self.errors.add(
+                "The left side of an assignment must be a variable, list or map element, or struct field",
+                *span,
+            );
+        }
+        r#type
     }
 
     fn check_binary(&mut self, (binary, span): Spanned<&mut Binary>) -> Type {
-        let left_type = self.check_expr(&mut binary.left, Immediate);
-        let right_type = self.check_expr(&mut binary.right, Immediate);
+        let left_type = self.check_expr(&mut binary.left, Owned);
+        let right_type = self.check_expr(&mut binary.right, Owned);
         let or_type = left_type.or(&right_type); // Known if either one is known
 
         if not_equal(&left_type, &right_type) {
@@ -693,7 +672,7 @@ impl<'hir> TypeChecker<'hir> {
     }
 
     fn check_unary(&mut self, (unary, span): Spanned<&mut Unary>) -> Type {
-        let expr_type = self.check_expr(&mut unary.expr, Immediate);
+        let expr_type = self.check_expr(&mut unary.expr, Owned);
         match unary.op.0 {
             UnaryOp::Neg => {
                 if not_equal(&expr_type, &Type::Int) {
@@ -737,7 +716,7 @@ impl<'hir> TypeChecker<'hir> {
             "Argument count should have been checked in HIR"
         );
         for (arg, param) in std::iter::zip(args, params) {
-            let ownership = match param.r#type.0.is_ref() {
+            let ownership = match param.is_ref {
                 true => ArgRef,
                 false => Owned,
             };
@@ -848,9 +827,9 @@ impl<'hir> TypeChecker<'hir> {
     }
 
     fn check_index(&mut self, (index, span): Spanned<&mut Index>) -> Type {
-        let expr_type = self.check_expr(&mut index.expr, Immediate);
-        let index_type = self.check_expr(&mut index.index, Immediate);
-        match &index.expr.0 {
+        let collection_type = self.check_expr(&mut index.collection, Owned);
+        let index_type = self.check_expr(&mut index.index, Owned);
+        match &index.collection.0 {
             // TODO: also detect this when index.expr is a variable instead
             Expr::EmptyList(_) => self.errors.add(
                 format!("Getting an element from an empty list always fails"),
@@ -862,10 +841,10 @@ impl<'hir> TypeChecker<'hir> {
             ),
             _ => {}
         }
-        match expr_type {
+        match collection_type {
             Type::List(ref element_type) => match index_type {
                 Type::Int => element_type.deref().clone(),
-                Type::Range => expr_type,
+                Type::Range => collection_type,
                 index_type => {
                     if index_type.is_known() {
                         self.errors.add(
@@ -901,28 +880,28 @@ impl<'hir> TypeChecker<'hir> {
                         "Only 'string', 'list', and 'map' can be indexed, not '{}'",
                         self.display(&expr_type)
                     ),
-                    index.expr.1,
+                    index.collection.1,
                 );
                 Type::UNKNOWN
             }
-        }.wrap_ref()
+        }
     }
 
     fn check_member(&mut self, (member, _): Spanned<&mut Member>) -> Type {
-        let expr_type = self.check_expr(&mut member.expr, Immediate);
+        let expr_type = self.check_expr(&mut member.expr, Owned);
         if !expr_type.is_known() {
-            return Type::UNKNOWN.wrap_ref();
+            return Type::UNKNOWN;
         }
         let Type::Named { id, generics: _ } = expr_type else {
             self.errors.add(
                 format!("Type '{}' does not have fields", self.display(&expr_type)),
                 member.expr.1,
             );
-            return Type::UNKNOWN.wrap_ref();
+            return Type::UNKNOWN;
         };
         member.type_id = id;
         if id == TypeId::UNKNOWN {
-            return Type::UNKNOWN.wrap_ref();
+            return Type::UNKNOWN;
         }
         let type_def = &self.types[id.get()];
         match type_def
@@ -932,7 +911,7 @@ impl<'hir> TypeChecker<'hir> {
         {
             Some(field_index) => {
                 member.field_index = field_index;
-                type_def.fields[field_index].r#type.0.clone().wrap_ref()
+                type_def.fields[field_index].r#type.0.clone()
             }
             None => {
                 self.errors.add(
@@ -942,7 +921,7 @@ impl<'hir> TypeChecker<'hir> {
                     ),
                     member.member.1,
                 );
-                Type::UNKNOWN.wrap_ref()
+                Type::UNKNOWN
             }
         }
     }
@@ -973,13 +952,13 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Print { args } => {
                 // print(...) accepts any number of arguments of any type.
                 for arg in args {
-                    self.check_expr(arg, Immediate);
+                    self.check_expr(arg, Owned);
                 }
                 Type::Nothing
             }
             Builtin::Len { collection } => {
                 // len(list/map) accepts 1 argument that is either a list or map type.
-                let collection_type = self.check_expr(collection, Immediate);
+                let collection_type = self.check_expr(collection, Owned);
                 if !matches!(collection_type, Type::Map { .. } | Type::List(_)) {
                     self.errors.add(
                         format!(
@@ -994,8 +973,8 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Contains { collection, key } => {
                 // contains(list/map, value) accepts 2 arguments, where the first is either
                 // a list or map type and the second is its element or key type.
-                let collection_type = self.check_expr(collection, Immediate);
-                let key_type = self.check_expr(key, Immediate);
+                let collection_type = self.check_expr(collection, Owned);
+                let key_type = self.check_expr(key, Owned);
                 match collection_type {
                     Type::Map {
                         key: collection_key,
@@ -1037,7 +1016,7 @@ impl<'hir> TypeChecker<'hir> {
             Builtin::Push { list, value } => {
                 // push(list, value) accepts 2 arguments, where the first
                 // is a list type and the second is its element type.
-                let list_type = self.check_expr(list, Immediate);
+                let list_type = self.check_expr(list, Owned);
                 let value_type = self.check_expr(value, Owned);
                 match list_type {
                     Type::List(element) => {
@@ -1058,6 +1037,48 @@ impl<'hir> TypeChecker<'hir> {
                             self.display(&list_type)
                         ),
                         list.1,
+                    ),
+                }
+                Type::Nothing
+            }
+            Builtin::Insert { map, key, value } => {
+                // push(list, value) accepts 2 arguments, where the first
+                // is a list type and the second is its element type.
+                let map_type = self.check_expr(map, Owned);
+                let key_type = self.check_expr(key, Owned);
+                let value_type = self.check_expr(value, Owned);
+                match map_type {
+                    Type::Map {
+                        key: expected_key_type,
+                        value: expected_value_type,
+                    } => {
+                        if not_equal(&key_type, &expected_key_type) {
+                            self.errors.add(
+                                format!(
+                                    "The second argument of 'insert' must be '{}', the key type of the map, not '{}'",
+                                    self.display(&expected_key_type),
+                                    self.display(&key_type),
+                                ),
+                                key.1,
+                            );
+                        }
+                        if not_equal(&value_type, &expected_value_type) {
+                            self.errors.add(
+                                format!(
+                                    "The third argument of 'insert' must be '{}', the value type of the map, not '{}'",
+                                    self.display(&expected_value_type),
+                                    self.display(&value_type),
+                                ),
+                                value.1,
+                            );
+                        }
+                    }
+                    _ => self.errors.add(
+                        format!(
+                            "The first argument of 'insert' must be a map, not '{}'",
+                            self.display(&map_type)
+                        ),
+                        map.1,
                     ),
                 }
                 Type::Nothing
@@ -1168,7 +1189,7 @@ impl<'hir> TypeChecker<'hir> {
                 c_type.to_inne_type().unwrap()
             }
             Builtin::CGetField { value, field_index } => {
-                let value_type = self.check_expr(value, Immediate);
+                let value_type = self.check_expr(value, Owned);
                 let field_index_type = self.check_expr(field_index, Owned);
                 if not_equal(&value_type, &Type::CValue) {
                     self.errors.add(
@@ -1252,7 +1273,6 @@ impl<'hir> TypeChecker<'hir> {
                 Type::DllFunc
             }
             Builtin::DllCall { dll_func, arg_list } => {
-                // TODO: change Owned to Immediate where applicable here and above
                 let dll_func_type = self.check_expr(dll_func, Owned);
                 let arg_list_type = self.check_expr(arg_list, Owned);
                 if not_equal(&dll_func_type, &Type::DllFunc) {
@@ -1316,14 +1336,12 @@ impl<'hir> TypeChecker<'hir> {
             );
             return;
         }
-        let param_type = &func.params[0].r#type.0;
-        let matches = match param_type {
-            Type::Ref(r#type) => match r#type.deref() {
+        let param = &func.params[0];
+        let matches = param.is_ref
+            && match &param.r#type.0 {
                 Type::Named { id, generics } => *id == type_id && generics.len() == num_generics,
                 _ => false,
-            },
-            _ => false,
-        };
+            };
         if !matches {
             // "<?, ?>" for num_generics == 2
             let mut generics = String::new();
@@ -1430,7 +1448,6 @@ impl<'hir> TypeChecker<'hir> {
 macro_rules! expand_not_equal {
     ($left:expr, $right:expr, $f:expr) => {
         match ($left, $right) {
-            (Type::Ref(left), Type::Ref(right)) => $f(left, right),
             (Type::List(left), Type::List(right)) => $f(left, right),
             (
                 Type::Map {

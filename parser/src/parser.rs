@@ -258,11 +258,11 @@ impl<'tokens> Parser<'tokens> {
     fn param(&mut self) -> Option<Param> {
         let name = self.ident()?;
         let _ = self.take_if_eq(Token::Colon);
-        let reference = self.take_if_eq(Token::Ref).map(|(_, span)| span);
+        let is_ref = self.take_if_eq(Token::Ref).is_some();
         let r#type = self.must("parameter type", |s| s.r#type())?;
         Some(Param {
             name,
-            reference,
+            is_ref,
             r#type,
         })
     }

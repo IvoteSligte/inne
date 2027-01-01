@@ -1,0 +1,4 @@
+
+var map = {<string, bool>}
+map["does not exist"] = true
+

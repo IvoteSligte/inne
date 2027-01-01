@@ -79,7 +79,7 @@ pub fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
                 on_expr!(*payload)
             }
         }
-        Index(index) => on_expr!(index.expr, index.index),
+        Index(index) => on_expr!(index.collection, index.index),
         Member(member) => on_expr!(member.expr),
         Range(range) => on_expr!(range.start, range.end),
         FormatString(format_string) => format_string
@@ -88,12 +88,12 @@ pub fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
             .for_each(|(_, expr)| on_expr!(*expr)),
         Int(_) | Bool(_) | Char(_) | String(_) | Var(_) | Global(_) | EmptyList(_)
         | EmptyMap(_) | Unknown => {}
-        VarRef(_) | Deref(_) | Copy(_) => unreachable!(),
         Builtin(builtin) => match builtin {
             Builtin::Print { args } => on_expr!(each args),
             Builtin::Len { collection } => on_expr!(*collection),
             Builtin::Contains { collection, key } => on_expr!(*collection, *key),
             Builtin::Push { list, value } => on_expr!(*list, *value),
+            Builtin::Insert { map, key, value } => on_expr!(*map, *key, *value),
             Builtin::RemoveAt { list, index } => on_expr!(*list, *index),
             Builtin::ToC { value, c_type: _ } => on_expr!(*value),
             Builtin::FromC { value, c_type: _ } => on_expr!(*value),

@@ -9,7 +9,7 @@ pub use crate::typed_hir::{CType, EnumStruct, FuncId, GlobalId, Type, TypeId};
 mod builder;
 mod display;
 
-use builder::FuncBuilder;
+use builder::{FuncBuilder, Scope};
 
 // TODO: reachability analysis
 //       - check that non-void functions always return
@@ -74,11 +74,20 @@ impl LocalId {
     pub const RETURN_VALUE: Self = Self(0);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
     New,
     To(thir::VarId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    Ref,
+    Owned,
+    DontCare,
+}
+
+use Ownership::*;
 use Target::*;
 
 #[derive(Debug, Clone)]
@@ -97,6 +106,12 @@ pub struct Global {
     /// Stack space (in number of values) used by this global for its computation.
     pub stack_space: usize,
     pub stmts: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub local_id: LocalId,
+    pub op: Op,
 }
 
 /// A basic block.
@@ -134,13 +149,11 @@ pub enum Op {
         collection: LocalId,
         index: LocalId,
     },
-    // TODO: merge with PointToIndex
     PointToField {
-        r#struct: LocalId,
+        expr: LocalId,
         field_index: usize,
     },
     Global(GlobalId),
-    Deref(LocalId),
     /// Takes a pointer and makes a deep copy of the underlying object.
     Copy(LocalId),
     Add(Binary),
@@ -174,10 +187,6 @@ pub enum Op {
         variant: Option<Variant>,
         fields: Vec<LocalId>,
     },
-    Member {
-        expr: LocalId,
-        field_index: usize,
-    },
     IsVariant {
         expr: LocalId,
         variant_index: usize,
@@ -193,6 +202,11 @@ pub enum Op {
     },
     Push {
         list: LocalId,
+        value: LocalId,
+    },
+    Insert {
+        map: LocalId,
+        key: LocalId,
         value: LocalId,
     },
     RemoveAt {
@@ -215,7 +229,10 @@ pub enum Op {
         path: String,
     },
     Nothing,
+    /// Drops a value stored on the stack.
     Drop(LocalId),
+    /// Drops a value through a pointer stored on the stack.
+    DropInPlace(LocalId),
     ToChar(LocalId),
     ToInt(LocalId),
     ToC {
@@ -255,12 +272,6 @@ pub struct Binary {
 pub struct Pair {
     pub key: LocalId,
     pub value: LocalId,
-}
-
-#[derive(Debug, Clone)]
-pub struct Stmt {
-    pub local_id: LocalId,
-    pub op: Op,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -391,7 +402,15 @@ impl Constructor {
             thir::FuncBody::Compiled(func) => return func.clone(),
         };
         let mut builder = FuncBuilder::new(func.name.0, func.num_locals);
-        self.map_scope(stmts, None, None, &mut builder);
+        let scope = Scope {
+            parent: None,
+            drop_locals: func
+                .params
+                .iter()
+                .map(|param| var_to_local(param.var_id))
+                .collect(),
+        };
+        self.map_scope(stmts, None, scope, &mut builder);
         builder.finish_block(Branch::Return);
         builder.build()
     }
@@ -399,7 +418,7 @@ impl Constructor {
     fn map_global(&mut self, global: &thir::Global, builder: &mut FuncBuilder) {
         match &global.value {
             thir::GlobalValue::Normal(value) => {
-                let value_id = self.map_expr(&value.0, New, builder);
+                let value_id = self.map_expr(&value.0, New, Owned, builder);
                 let _ = builder.push_op(
                     Op::AssignToGlobal {
                         target: global.id,
@@ -417,33 +436,29 @@ impl Constructor {
         &mut self,
         stmts: &'thir [thir::Stmt],
         loop_block_ids: Option<(BlockId, BlockId)>,
-        parent_scope: Option<&Scope<'_>>,
+        mut scope: Scope<'_>,
         builder: &mut FuncBuilder,
     ) {
-        // FIXME: also drop owned values passed to builtins
-
         macro_rules! map_expr {
-            ($expr:expr, $target:expr) => {
-                self.map_expr(&$expr.0, $target, builder)
+            ($expr:expr, $target:expr, $ownership:expr) => {
+                self.map_expr(&$expr.0, $target, $ownership, builder)
             };
         }
-        let mut scope = Scope {
-            parent: parent_scope,
-            drop_locals: Vec::new(),
-        };
         for stmt in stmts {
             match stmt {
                 thir::Stmt::VarDef(thir::VarDef { id, name: _, value }) => {
-                    let local_id = map_expr!(value, To(*id));
+                    // TODO: Make the IDs sorted, since the pointer currently points
+                    // to a local ID after its own, which is a bit confusing.
+                    let local_id = map_expr!(value, To(*id), Owned);
                     scope.drop_locals.push(local_id);
                 }
                 thir::Stmt::Expr(expr) => {
-                    let local_id = map_expr!(expr, New);
+                    let local_id = map_expr!(expr, New, DontCare);
                     scope.drop_locals.push(local_id);
                 }
                 thir::Stmt::Assign(thir::Assign { op, target, value }) => {
-                    let target_id = map_expr!(target, New);
-                    let mut value_id = map_expr!(value, New);
+                    let target_id = map_expr!(target, New, Ref);
+                    let mut value_id = map_expr!(value, New, Owned);
 
                     use thir::AssignOp::*;
                     if op.0 != Assign {
@@ -463,7 +478,7 @@ impl Constructor {
                         value_id = builder.push_op(op, New);
                     }
                     // Explicitly drop value to be overwritten.
-                    builder.push_drop(target_id);
+                    builder.push_drop_in_place(target_id);
                     // Actually assign to the stack.
                     let _ = builder.push_op(
                         Op::Assign {
@@ -476,7 +491,7 @@ impl Constructor {
                 thir::Stmt::If(thir::If { choices, r#else }) => {
                     let end_block_id = builder.create_block();
                     for (i, thir::Choice { cond, then }) in choices.iter().enumerate() {
-                        let cond_id = map_expr!(cond, New);
+                        let cond_id = map_expr!(cond, New, Owned);
                         let next_block_id = if i + 1 == choices.len() && r#else.is_none() {
                             end_block_id
                         } else {
@@ -485,16 +500,16 @@ impl Constructor {
                         // If the condition is false, skip its 'then' block.
                         let body_block_id = builder.create_block();
                         builder.cond_jump_to(cond_id, body_block_id, next_block_id);
-                        self.map_scope(then, loop_block_ids, Some(&mut scope), builder);
+                        self.map_scope(then, loop_block_ids, Scope::new(Some(&scope)), builder);
                         builder.push_jump(end_block_id, next_block_id);
                     }
                     if let Some(r#else) = r#else {
-                        self.map_scope(r#else, loop_block_ids, Some(&mut scope), builder);
+                        self.map_scope(r#else, loop_block_ids, Scope::new(Some(&scope)), builder);
                         builder.jump_to(end_block_id);
                     }
                 }
                 thir::Stmt::Match(thir::Match { expr, arms }) => {
-                    let expr_id = map_expr!(expr, New);
+                    let expr_id = map_expr!(expr, New, Owned);
                     let end_block_id = if arms.is_empty() {
                         // There is no branch if there are no match arms,
                         // so there is no 'end' block either.
@@ -529,14 +544,18 @@ impl Constructor {
                                     let body_block_id = builder.create_block();
                                     builder.cond_jump_to(cond_id, body_block_id, next_block_id);
                                 }
+                                let mut scope = Scope::new(Some(&scope));
                                 if let Some((var_id, _)) = payload {
-                                    let _ = builder.push_op(Op::GetPayload(expr_id), To(*var_id));
+                                    let local_id =
+                                        builder.push_op(Op::GetPayload(expr_id), To(*var_id));
+                                    scope.drop_locals.push(local_id);
                                 }
-                                self.map_scope(body, loop_block_ids, Some(&mut scope), builder);
+                                self.map_scope(body, loop_block_ids, scope, builder);
                                 builder.push_jump(end_block_id, next_block_id);
                             }
                         }
                     }
+                    builder.push_drop(expr_id);
                 }
                 // TODO: warn about modifying a collection that is being iterated over
                 thir::Stmt::For(thir::For {
@@ -551,29 +570,27 @@ impl Constructor {
                     // - body -> next
                     let end_block_id = builder.create_block();
                     // Init block
-                    let into_iter_id = map_expr!(iter, New);
-                    let iter_id = builder.push_op(Op::IntoIter(into_iter_id), New);
+                    let iterable_id = map_expr!(iter, New, Owned);
+                    let iterator_id = builder.push_op(Op::IntoIter(iterable_id), New);
                     let next_block_id = builder.create_block();
                     builder.jump_to(next_block_id);
                     // Next block
+                    let mut scope = Scope::new(Some(&scope));
                     let var_id = builder.push_constant(Constant::Nothing, To(*var_id));
+                    scope.drop_locals.push(var_id);
                     let cond_id = builder.push_op(
                         Op::Next {
                             target: var_id,
-                            iter: iter_id,
+                            iter: iterator_id,
                         },
                         New,
                     );
                     let body_block_id = builder.create_block();
                     builder.cond_jump_to(cond_id, body_block_id, end_block_id);
                     // Body block
-                    self.map_scope(
-                        body,
-                        Some((next_block_id, end_block_id)),
-                        Some(&mut scope),
-                        builder,
-                    );
+                    self.map_scope(body, Some((next_block_id, end_block_id)), scope, builder);
                     builder.push_jump(next_block_id, end_block_id);
+                    builder.push_drop(iterable_id);
                 }
                 thir::Stmt::While(thir::While { cond, body }) => {
                     // blocks:
@@ -583,14 +600,14 @@ impl Constructor {
                     let cond_block_id = builder.create_block();
                     builder.jump_to(cond_block_id);
                     // Cond block
-                    let cond_id = map_expr!(cond, New);
+                    let cond_id = map_expr!(cond, New, Owned);
                     let body_block_id = builder.create_block();
                     builder.cond_jump_to(cond_id, body_block_id, end_block_id);
                     // Body block
                     self.map_scope(
                         body,
                         Some((cond_block_id, end_block_id)),
-                        Some(&mut scope),
+                        Scope::new(Some(&scope)),
                         builder,
                     );
                     builder.push_jump(cond_block_id, end_block_id);
@@ -605,7 +622,7 @@ impl Constructor {
                     self.map_scope(
                         body,
                         Some((body_block_id, end_block_id)),
-                        Some(&mut scope),
+                        Scope::new(Some(&scope)),
                         builder,
                     );
                     builder.push_jump(body_block_id, end_block_id);
@@ -615,7 +632,7 @@ impl Constructor {
                         builder.push_drops(&scope.drop_locals);
                         builder.finish_block(Branch::Jump(break_block_id));
                         // TODO: warn for unreachable code if there are stmts after this 'break'
-                        break;
+                        return;
                     }
                     None => {
                         self.errors
@@ -639,7 +656,7 @@ impl Constructor {
                         // TODO: get rid of Assign here and just set the expr Target to LocalId::RETURN_VALUE
                         let target_id =
                             builder.push_op(Op::PointToLocal(LocalId::RETURN_VALUE), New);
-                        let value_id = map_expr!(value, New);
+                        let value_id = map_expr!(value, New, Owned);
                         let _ = builder.push_op(
                             Op::Assign {
                                 target: target_id,
@@ -648,14 +665,15 @@ impl Constructor {
                             New,
                         );
                     }
-                    let mut maybe_scope = Some(&scope);
-                    while let Some(scope) = maybe_scope {
+                    // Drop values in the current scope and in parent scopes.
+                    let mut current_scope = Some(&scope);
+                    while let Some(scope) = current_scope {
                         builder.push_drops(&scope.drop_locals);
-                        maybe_scope = scope.parent;
+                        current_scope = scope.parent;
                     }
                     builder.finish_block(Branch::Return);
                     // TODO: warn for unreachable code if there are stmts after this 'return'
-                    break;
+                    return;
                 }
             }
         }
@@ -666,13 +684,16 @@ impl Constructor {
         &mut self,
         expr: &'thir thir::Expr,
         target: Target,
+        ownership: Ownership,
         builder: &mut FuncBuilder,
     ) -> LocalId {
+        // Macro to get around borrowing rules.
         macro_rules! map {
             ($expr:expr) => {
-                self.map_expr(&$expr.0, New, builder)
+                self.map_expr(&$expr.0, New, Owned, builder)
             };
         }
+        // Closure for concisely passing common parameters.
         let mut map = |arg: &thir::SpannedExpr| map!(arg);
         match expr {
             thir::Expr::Binary(thir::Binary { op, left, right }) => {
@@ -723,8 +744,31 @@ impl Constructor {
                     target,
                 )
             }
-            thir::Expr::Var(id) => var_to_local(*id),
-            thir::Expr::VarRef(id) => builder.push_op(Op::PointToLocal(var_to_local(*id)), target),
+            thir::Expr::Var(var) => {
+                if var.is_ref_param {
+                    let local_id = var_to_local(var.id);
+                    match ownership {
+                        // Technically not "New", but "New" just means that it shouldn't
+                        // overwrite an existing local.
+                        Ref if target == New => local_id,
+                        // Wanting a ref and having a ref is only possible when calling a
+                        // function that takes a ref as argument, and they always use target == New.
+                        Ref => unreachable!(),
+                        DontCare | Owned => builder.push_op(Op::Copy(local_id), target),
+                    }
+                } else {
+                    let ptr_target = match ownership {
+                        DontCare | Ref => target,
+                        Owned => New,
+                    };
+                    let local_id =
+                        builder.push_op(Op::PointToLocal(var_to_local(var.id)), ptr_target);
+                    match ownership {
+                        DontCare | Ref => local_id,
+                        Owned => builder.push_op(Op::Copy(local_id), target),
+                    }
+                }
+            }
             thir::Expr::Int(int) => builder.push_constant(Constant::Int(*int), target),
             thir::Expr::Bool(bool) => builder.push_constant(Constant::Bool(*bool), target),
             thir::Expr::String(string) => builder.push_string(*string, target),
@@ -750,16 +794,43 @@ impl Constructor {
                     .collect();
                 builder.push_op(Op::Map(pairs), target)
             }
-            thir::Expr::Index(thir::Index { expr, index }) => {
-                let expr = map(expr);
-                let index = map(index);
-                builder.push_op(
-                    Op::PointToIndex {
-                        collection: expr,
-                        index,
+            thir::Expr::Index(thir::Index { collection, index }) => {
+                let collection = self.map_expr(&collection.0, New, Ref, builder);
+                let index = map!(index);
+                let index_target = match ownership {
+                    DontCare | Ref => target,
+                    Owned => New,
+                };
+                let local_id =
+                    builder.push_op(Op::PointToIndex { collection, index }, index_target);
+                match ownership {
+                    DontCare | Ref => local_id,
+                    Owned => builder.push_op(Op::Copy(local_id), target),
+                }
+            }
+            thir::Expr::Member(thir::Member {
+                type_id: _,
+                field_index,
+                expr,
+                member: _,
+            }) => {
+                debug_assert_ne!(*field_index, usize::MAX, "Unset field_index reached MIR");
+                let expr_id = self.map_expr(&expr.0, New, Ref, builder);
+                let field_target = match ownership {
+                    DontCare | Ref => target,
+                    Owned => New,
+                };
+                let local_id = builder.push_op(
+                    Op::PointToField {
+                        expr: expr_id,
+                        field_index: *field_index,
                     },
-                    target,
-                )
+                    field_target,
+                );
+                match ownership {
+                    DontCare | Ref => local_id,
+                    Owned => builder.push_op(Op::Copy(local_id), target),
+                }
             }
             thir::Expr::EnumStructLiteral(thir::EnumStructLiteral {
                 type_id,
@@ -787,112 +858,103 @@ impl Constructor {
                     target,
                 )
             }
-            thir::Expr::Member(thir::Member {
-                type_id: _,
-                field_index,
-                expr,
-                member: _,
-            }) => {
-                debug_assert_ne!(*field_index, usize::MAX, "Unset field_index reached MIR");
-                let expr_id = map(expr);
-                builder.push_op(
-                    Op::Member {
-                        expr: expr_id,
-                        field_index: *field_index,
-                    },
-                    target,
-                )
-            }
             thir::Expr::FormatString(thir::FormatString { segments, end_text }) => {
                 let mut args = Vec::with_capacity(2 * segments.len() + 1);
                 for (text, expr) in segments {
                     args.push(builder.push_string(text.0, New));
-                    args.push(map!(expr));
+                    args.push(self.map_expr(&expr.0, New, DontCare, builder));
                 }
                 if !end_text.0.is_empty() {
                     args.push(builder.push_string(end_text.0, New));
                 }
                 builder.push_op(Op::Format { args }, target)
             }
-            thir::Expr::Deref(expr) => {
-                let expr_id = self.map_expr(expr, New, builder);
-                builder.push_op(Op::Deref(expr_id), target)
-            }
-            thir::Expr::Copy(expr) => {
-                let expr_id = self.map_expr(expr, New, builder);
-                builder.push_op(Op::Copy(expr_id), target)
-            }
             thir::Expr::Global(id) => builder.push_op(Op::Global(*id), target),
-            thir::Expr::Builtin(builtin) => {
-                let op = match builtin {
-                    thir::Builtin::Print { args } => Op::Print {
-                        args: args.iter().map(map).collect(),
-                    },
-                    thir::Builtin::Len { collection } => Op::Len(map(collection)),
-                    thir::Builtin::Contains { collection, key } => Op::Contains {
-                        collection: map(collection),
-                        key: map(key),
-                    },
-                    thir::Builtin::Push { list, value } => Op::Push {
-                        list: map(list),
-                        value: map(value),
-                    },
-                    thir::Builtin::RemoveAt { list, index } => Op::RemoveAt {
-                        list: map(list),
-                        index: map(index),
-                    },
-                    thir::Builtin::ProjectDir => Op::ProjectDir {
-                        path: self.project_dir.clone(),
-                    },
-                    thir::Builtin::Nothing => Op::Nothing,
-                    thir::Builtin::ToChar(value) => Op::ToChar(map(value)),
-                    thir::Builtin::ToInt(value) => Op::ToInt(map(value)),
-                    thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(c_type.clone())),
-                    thir::Builtin::CStructType { fields } => Op::CStructType {
-                        fields: map(fields),
-                    },
-                    thir::Builtin::ToC { value, c_type } => Op::ToC {
-                        value: map(value),
-                        c_type: c_type.clone(),
-                    },
-                    thir::Builtin::FromC { value, c_type } => Op::FromC {
-                        value: map(value),
-                        c_type: c_type.clone(),
-                    },
-                    thir::Builtin::CGetField { value, field_index } => Op::CGetField {
-                        value: map(value),
-                        field_index: map(field_index),
-                    },
-                    thir::Builtin::DllOpen { path } => Op::DllOpen { path: map(path) },
-                    thir::Builtin::DllGetFunc {
-                        dll,
-                        name,
-                        arg_types,
-                        return_type,
-                    } => Op::DllGetFunc {
-                        dll: map(dll),
-                        name: map(name),
-                        arg_types: map(arg_types),
-                        return_type: map(return_type),
-                    },
-                    thir::Builtin::DllCall { dll_func, arg_list } => Op::DllCall {
-                        dll_func: map(dll_func),
-                        arg_list: map(arg_list),
-                    },
-                };
-                builder.push_op(op, target)
-            }
+            thir::Expr::Builtin(builtin) => self.map_builtin(builtin, target, builder),
             thir::Expr::Unknown => {
                 unreachable!("Found typed_hir::Expr::Unknown while trying to construct MIR")
             }
         }
     }
-}
 
-struct Scope<'parent> {
-    parent: Option<&'parent Self>,
-    /// Locals that require explicit dropping.
-    drop_locals: Vec<LocalId>,
+    fn map_builtin<'thir>(
+        &mut self,
+        builtin: &'thir thir::Builtin,
+        target: Target,
+        builder: &mut FuncBuilder,
+    ) -> LocalId {
+        let mut map = |arg: &thir::SpannedExpr, ownership: Ownership| {
+            self.map_expr(&arg.0, New, ownership, builder)
+        };
+        let op = match builtin {
+            thir::Builtin::Print { args } => Op::Print {
+                args: args.iter().map(|arg| map(arg, DontCare)).collect(),
+            },
+            thir::Builtin::Len { collection } => Op::Len(map(collection, DontCare)),
+            thir::Builtin::Contains { collection, key } => Op::Contains {
+                collection: map(collection, DontCare),
+                key: map(key, Owned),
+            },
+            thir::Builtin::Push { list, value } => Op::Push {
+                list: map(list, Ref),
+                value: map(value, Owned),
+            },
+            thir::Builtin::Insert {
+                map: map_,
+                key,
+                value,
+            } => Op::Insert {
+                map: map(map_, Ref),
+                key: map(key, Owned),
+                value: map(value, Owned),
+            },
+            thir::Builtin::RemoveAt { list, index } => Op::RemoveAt {
+                list: map(list, Ref),
+                index: map(index, Owned),
+            },
+            thir::Builtin::ProjectDir => Op::ProjectDir {
+                path: self.project_dir.clone(),
+            },
+            thir::Builtin::Nothing => Op::Nothing,
+            thir::Builtin::ToChar(value) => Op::ToChar(map(value, Owned)),
+            thir::Builtin::ToInt(value) => Op::ToInt(map(value, Owned)),
+            thir::Builtin::CType(c_type) => Op::Constant(Constant::CType(c_type.clone())),
+            thir::Builtin::CStructType { fields } => Op::CStructType {
+                fields: map(fields, Owned),
+            },
+            thir::Builtin::ToC { value, c_type } => Op::ToC {
+                value: map(value, Owned),
+                c_type: c_type.clone(),
+            },
+            thir::Builtin::FromC { value, c_type } => Op::FromC {
+                value: map(value, Owned),
+                c_type: c_type.clone(),
+            },
+            thir::Builtin::CGetField { value, field_index } => Op::CGetField {
+                value: map(value, DontCare),
+                field_index: map(field_index, Owned),
+            },
+            thir::Builtin::DllOpen { path } => Op::DllOpen {
+                path: map(path, DontCare),
+            },
+            thir::Builtin::DllGetFunc {
+                dll,
+                name,
+                arg_types,
+                return_type,
+            } => Op::DllGetFunc {
+                dll: map(dll, DontCare),
+                name: map(name, Owned),
+                arg_types: map(arg_types, Owned),
+                return_type: map(return_type, Owned),
+            },
+            thir::Builtin::DllCall { dll_func, arg_list } => Op::DllCall {
+                dll_func: map(dll_func, DontCare),
+                arg_list: map(arg_list, Owned),
+            },
+        };
+        builder.push_op(op, target)
+    }
 }
 
 fn var_to_local(var_id: thir::VarId) -> LocalId {

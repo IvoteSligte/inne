@@ -115,6 +115,7 @@ impl Package {
                                 // var_id is not used by append_to_hir, so its value doesn't really matter.
                                 var_id: param.var_id,
                                 name: map_name!(param.name),
+                                is_ref: param.is_ref,
                                 r#type: map_spanned_type!(&param.r#type),
                             })
                             .collect(),
@@ -267,7 +268,6 @@ impl Package {
         let map_name = |name: &typed_hir::Name| (symbol_map[name.0.get()], map_span(name.1));
         fn map_type(r#type: &mut hir::Type, offset: usize) {
             match r#type {
-                hir::Type::Ref(r#type) => map_type(r#type, offset),
                 hir::Type::List(element) => map_type(element, offset),
                 hir::Type::Map { key, value } => {
                     map_type(key, offset);
@@ -342,10 +342,12 @@ impl Package {
                         |typed_hir::Param {
                              var_id,
                              name,
+                             is_ref,
                              r#type,
                          }| hir::Param {
                             var_id: *var_id,
                             name: map_name(name),
+                            is_ref: *is_ref,
                             r#type: map_spanned_type(r#type),
                         },
                     )

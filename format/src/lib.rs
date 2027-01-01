@@ -292,7 +292,7 @@ impl Format for Param {
         self.name.fmt(f)?;
         f.put(Token::Colon)?;
         f.put_space()?;
-        if self.reference.is_some() {
+        if self.is_ref {
             f.put_keyword(Token::Ref)?;
         }
         self.r#type.fmt(f)?;

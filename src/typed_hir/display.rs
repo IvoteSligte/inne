@@ -31,7 +31,6 @@ impl std::fmt::Display for Display<'_, &'_ Type> {
             | Type::CType
             | Type::Dll
             | Type::DllFunc => hir::Display(*r#type).fmt(f),
-            Type::Ref(value) => write!(f, "ref {}", self.with(value)),
             Type::List(element) => {
                 if **element == Type::Char {
                     f.write_str("string")

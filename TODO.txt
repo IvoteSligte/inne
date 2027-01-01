@@ -15,6 +15,7 @@ language:
 - builtin functions
   - pop<T>(list<T> or map<?, T>) -> Option<T> // remove and return the last added element
   - remove<K, V>(map<K, V>, K) -> Option<V>
+  - change insert<K, V> to return the optional previous element Option<V>
 - warn about unused function return values
   - add `var _ = function()` to silence the warning
 - floats

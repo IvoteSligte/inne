@@ -79,7 +79,7 @@ impl std::fmt::Display for Mir {
         let f: &mut dyn std::fmt::Write = &mut IndentWriter::new("    ", f);
         writeln!(f, "MIR:")?;
         for func in &self.funcs {
-            writeln!(f, "{func}")?;
+            writeln!(f, "{func}\n")?;
         }
         Ok(())
     }
@@ -99,7 +99,7 @@ impl std::fmt::Display for Func {
             stack_space - 1
         )?;
         for (i, block) in blocks.iter().enumerate() {
-            writeln!(f, "block {i}: {block}")?;
+            writeln!(f, "block {i} {block}")?;
         }
         write!(f, "{DEDENT}}}")?;
         Ok(())
@@ -169,6 +169,7 @@ impl std::fmt::Display for Stmt {
                 key,
             } => write!(f, "Contains(_{map}, _{key})"),
             Push { list, value } => write!(f, "Push(_{list}, _{value})"),
+            Insert { map, key, value } => write!(f, "Insert(_{map}, _{key}, _{value})"),
             RemoveAt { list, index } => write!(f, "RemoveAt(_{list}, _{index})"),
             Format { args } => {
                 write!(f, "Format")?;
@@ -226,22 +227,20 @@ impl std::fmt::Display for Stmt {
             PointToIndex { collection, index } => {
                 write!(f, "PointToIndex(_{collection}, _{index})")
             }
-            PointToField {
-                r#struct,
-                field_index,
-            } => write!(f, "PointToField(_{struct}, _{field_index})"),
             Copy(local_id) => write!(f, "Copy(_{local_id})"),
-            Member { expr, field_index } => write!(f, "Member(_{expr}, field {field_index})"),
+            PointToField { expr, field_index } => {
+                write!(f, "PointToField(_{expr}, field {field_index})")
+            }
             IsVariant {
                 expr,
                 variant_index,
             } => write!(f, "IsVariant(_{expr}, variant {variant_index})"),
             GetPayload(expr) => write!(f, "GetPayload(_{expr})"),
-            Deref(expr) => write!(f, "Deref(_{expr})"),
             Global(id) => write!(f, "g_{id}"),
             ProjectDir { path } => write!(f, "ProjectDir({path:?})"),
             Nothing => f.write_str("Nothing"),
             Drop(id) => write!(f, "Drop(_{id})"),
+            DropInPlace(id) => write!(f, "DropInPlace(_{id})"),
             ToChar(id) => write!(f, "ToChar(_{id})"),
             ToInt(id) => write!(f, "ToInt(_{id})"),
             ToC { value, c_type } => write!(f, "ToC(_{value}, {c_type})"),

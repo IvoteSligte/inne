@@ -59,8 +59,11 @@ impl FuncBuilder {
     }
 
     pub fn push_drop(&mut self, local_id: LocalId) {
-        let ref_local_id = self.push_op(Op::PointToLocal(local_id), New);
-        let _ = self.push_op(Op::Drop(ref_local_id), New);
+        let _ = self.push_op(Op::Drop(local_id), New);
+    }
+
+    pub fn push_drop_in_place(&mut self, local_id: LocalId) {
+        let _ = self.push_op(Op::DropInPlace(local_id), New);
     }
 
     pub fn push_drops(&mut self, local_ids: &[LocalId]) {
@@ -104,13 +107,6 @@ impl FuncBuilder {
     /// Moves the cursor to `true_id` after pushing a conditional jump to either `true_id` or `false_id`.
     /// Does not push the jump (but still moves the cursor) if the current block is finished.
     pub fn cond_jump_to(&mut self, cond: LocalId, true_id: BlockId, false_id: BlockId) {
-        // Negates the condition because that tends to keep the MIR stmt ordering the same as in HIR.
-        // NOTE: The Not needs to be pushed before replacing the current block.
-        let not_cond = if self.current_block.0 != BlockId::FINISHED {
-            self.push_op(Op::Not(cond), New)
-        } else {
-            LocalId(usize::MAX) // Not actually used, but satisfies the compiler.
-        };
         let (id, stmts) = std::mem::replace(
             &mut self.current_block,
             self.queued_blocks.remove_entry(&true_id).unwrap(),
@@ -119,9 +115,9 @@ impl FuncBuilder {
             let block = Block {
                 stmts,
                 branch: Branch::Cond {
-                    cond: not_cond,
-                    true_target: false_id, // false_id because the condition is negated
-                    false_target: true_id,
+                    cond,
+                    true_target: true_id,
+                    false_target: false_id,
                 },
             };
             self.finished_blocks.push((id, block));
@@ -179,6 +175,21 @@ impl FuncBuilder {
                 .into_iter()
                 .map(|(_, block)| block)
                 .collect(),
+        }
+    }
+}
+
+pub struct Scope<'parent> {
+    pub parent: Option<&'parent Self>,
+    /// Locals that require explicit dropping.
+    pub drop_locals: Vec<LocalId>,
+}
+
+impl<'parent> Scope<'parent> {
+    pub const fn new(parent: Option<&'parent Self>) -> Self {
+        Self {
+            parent,
+            drop_locals: Vec::new(),
         }
     }
 }

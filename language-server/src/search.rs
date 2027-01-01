@@ -49,7 +49,6 @@ pub enum Id {
     CType,
     Dll,
     DllFunc,
-    Ref,
     /// Used for variants and members, since those symbols are only resolved during type checking.
     Unresolved,
 }
@@ -71,6 +70,7 @@ pub fn func_find(func: &Func, f: &mut impl FnMut(Span, Id, bool)) {
         |Param {
              var_id,
              name,
+             is_ref: _,
              r#type,
          }| {
             f(name.1, Id::Var((func.id, *var_id)), true);
@@ -139,11 +139,6 @@ pub fn type_find((r#type, span): &Spanned<Type>, f: &mut impl FnMut(Span, Id, bo
         Type::UnknownGeneric => f(span, Id::UnknownGeneric, false),
         Type::CValue => f(span, Id::CValue, false),
         Type::CType => f(span, Id::CType, false),
-        Type::Ref(_) => {
-            let span = Span::new(span.start, span.start + 3, span.source_id);
-            f(span, Id::Ref, false);
-            // The span of the referenced type cannot be determined.
-        }
         Type::Range => unreachable!(),
         Type::List(_) => {
             // The component spans cannot be determined.
@@ -297,7 +292,7 @@ pub fn expr_find_inner(
                     .inspect(|payload| expr_find!(payload));
             }
         }
-        Expr::Index(Index { expr, index }) => expr_find!(expr, index),
+        Expr::Index(Index { collection, index }) => expr_find!(collection, index),
         Expr::Member(Member {
             type_id: _,     // Unresolved in HIR
             field_index: _, // Unresolved in HIR
@@ -308,22 +303,20 @@ pub fn expr_find_inner(
             f(member.1, Id::Unresolved, false)
         }
         Expr::Range(Range { start, end }) => expr_find!(start, end),
-        Expr::Var(id) => f(span, Id::Var((func_id, *id)), false),
+        Expr::Var(var) => f(span, Id::Var((func_id, var.id)), false),
         Expr::Global(id) => f(span, Id::Global(*id), false),
-        Expr::VarRef(id) => f(span, Id::Var((func_id, *id)), false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::String(_) => {}
         Expr::FormatString(FormatString {
             segments,
             end_text: _,
         }) => segments.iter().for_each(|(_, expr)| expr_find!(expr)),
-        Expr::Deref(expr) => expr_find_inner(func_id, (expr, span), f),
-        Expr::Copy(expr) => expr_find_inner(func_id, (expr, span), f),
         Expr::Builtin(builtin) => match builtin {
             // TODO: call f with Id::Print and other builtins
             Builtin::Print { args } => expr_find!(each args),
             Builtin::Len { collection } => expr_find!(collection),
             Builtin::Contains { collection, key } => expr_find!(collection, key),
             Builtin::Push { list, value } => expr_find!(list, value),
+            Builtin::Insert { map, key, value } => expr_find!(map, key, value),
             Builtin::RemoveAt { list, index } => expr_find!(list, index),
             Builtin::ProjectDir | Builtin::Nothing | Builtin::CType(_) => {}
             Builtin::ToC { value, c_type: _ } => expr_find!(value),

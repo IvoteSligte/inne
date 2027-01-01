@@ -75,7 +75,7 @@ pub struct Func {
 #[derive(Debug, Clone)]
 pub struct Param {
     pub name: Name,
-    pub reference: Option<Span>,
+    pub is_ref: bool,
     pub r#type: SpannedType,
 }
 

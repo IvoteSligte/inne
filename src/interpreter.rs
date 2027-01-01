@@ -8,13 +8,14 @@ use crate::{
 
 pub mod value;
 
-use value::{Dll, DllFunc, DllFuncCallError, Int, Value, ValueOrPtr};
+use value::{Dll, DllFunc, DllFuncCallError, Int, PtrDeref, PtrKind, Slot, Value};
 
-const NOTHING: ValueOrPtr = ValueOrPtr::NOTHING;
+const NOTHING: Slot = Slot::NOTHING;
 
 use std::{
     io::{Stdout, Write as _, stdout},
     mem::discriminant,
+    ops::{Deref, DerefMut},
 };
 
 macro_rules! let_unwrap {
@@ -31,7 +32,7 @@ fn unwrap_char(value: &Value) -> char {
 pub struct Interpreter<'ir> {
     types: &'ir [TypeInfo],
     funcs: &'ir [Func],
-    stack: Vec<ValueOrPtr>,
+    stack: Vec<Slot>,
     frame_start: usize,
     frame_end: usize,
 }
@@ -50,7 +51,7 @@ impl<'ir> Interpreter<'ir> {
         let start_func_id = mir.funcs.len() - 1;
         debug_assert_eq!(&mir.funcs[start_func_id].name, "%start");
         let return_index = mir.num_globals;
-        _self.call_func(FuncId(start_func_id), &[], return_index);
+        _self.call_func(FuncId(start_func_id), &[], Some(return_index));
         debug_assert!(
             _self.stack[return_index].is_nothing(),
             "%start returned {:?}, expected Nothing",
@@ -59,7 +60,7 @@ impl<'ir> Interpreter<'ir> {
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
-    fn get_local_or_ptr(&self, id: LocalId) -> &ValueOrPtr {
+    fn get(&self, id: LocalId) -> &Slot {
         debug_assert_ne!(id, LocalId::RETURN_VALUE);
         debug_assert!(id.get() < self.frame_end - self.frame_start);
         &self.stack[self.frame_start + id.get()]
@@ -67,26 +68,50 @@ impl<'ir> Interpreter<'ir> {
 
     /// Assumes that the stack frame is set to the given ID's frame.
     /// Assumes that if `id` is [LocalId::RETURN_VALUE], that it is only written to, not read.
-    fn get_local_or_ptr_mut(&mut self, id: LocalId) -> &mut ValueOrPtr {
+    fn get_mut(&mut self, id: LocalId) -> &mut Slot {
         debug_assert_ne!(id, LocalId::RETURN_VALUE);
         debug_assert!(id.get() < self.frame_end - self.frame_start);
         &mut self.stack[self.frame_start + id.get()]
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
-    fn take_local_or_ptr(&mut self, id: LocalId) -> ValueOrPtr {
-        std::mem::replace(self.get_local_or_ptr_mut(id), NOTHING)
+    #[must_use]
+    fn take(&mut self, id: LocalId) -> Slot {
+        std::mem::replace(self.get_mut(id), NOTHING)
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
-    fn get_local(&self, id: LocalId) -> &Value {
-        let_unwrap!(ValueOrPtr::Value(value) = self.get_local_or_ptr(id));
-        value
+    fn get_value(&self, id: LocalId) -> &Value {
+        self.get(id).to_value_ref()
     }
 
-    fn take_local(&mut self, id: LocalId) -> Value {
-        let_unwrap!(ValueOrPtr::Value(value) = self.take_local_or_ptr(id));
-        value
+    #[must_use]
+    fn take_value(&mut self, id: LocalId) -> Value {
+        self.take(id).to_value()
+    }
+
+    fn deref_ptr<'a>(&'a self, ptr: &'a PtrKind) -> PtrDeref<'a> {
+        fn map<T>(ptr: &value::Ptr<T>, f: impl FnOnce(&T) -> &Value) -> PtrDeref<'_> {
+            PtrDeref::Cell(std::cell::Ref::map(ptr.borrow(), f))
+        }
+
+        match ptr {
+            PtrKind::Stack(abs_id) => PtrDeref::Ref(self.stack[*abs_id].to_value_ref()),
+            PtrKind::Field { ptr, field_index } => {
+                map(ptr, |enum_struct| &enum_struct.fields[*field_index])
+            }
+            PtrKind::ListIndex { ptr, index } => map(ptr, |list| &list[*index]),
+            PtrKind::MapValue { ptr, key } => map(ptr, |map| &map[key]),
+        }
+    }
+
+    #[must_use]
+    fn get_deref(&self, id: LocalId) -> PtrDeref<'_> {
+        match self.get(id) {
+            Slot::Value(value) => PtrDeref::Ref(value),
+            Slot::Ptr(ptr) => self.deref_ptr(ptr),
+            _ => unreachable!(),
+        }
     }
 
     fn take_string(&self, id: LocalId) -> String {
@@ -94,13 +119,13 @@ impl<'ir> Interpreter<'ir> {
             Value::List {
                 ptr,
                 is_string: true,
-            } = self.get_local(id)
+            } = self.get_value(id)
         );
         ptr.borrow().iter().map(unwrap_char).collect()
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
-    fn set_local(&mut self, id: LocalId, value: impl Into<ValueOrPtr>) {
+    fn set_local(&mut self, id: LocalId, value: impl Into<Slot>) {
         self.stack[self.frame_start + id.get()] = value.into();
     }
 
@@ -117,7 +142,7 @@ impl<'ir> Interpreter<'ir> {
                     cond,
                     true_target,
                     false_target,
-                } => match self.get_local(*cond) {
+                } => match self.get_value(*cond) {
                     Value::Bool(true) => true_target.get(),
                     Value::Bool(false) => false_target.get(),
                     Value::Nothing => unreachable!("'Nothing' was used as condition."),
@@ -130,25 +155,24 @@ impl<'ir> Interpreter<'ir> {
 
     fn run_stmt(&mut self, stmt: &Stmt) {
         // TODO: arithmetic overflow checks
-        let value_or_ptr: ValueOrPtr = match &stmt.op {
+        let value_or_ptr: Slot = match &stmt.op {
             Op::Assign { target, value } => {
-                let value = self.take_local(*value);
+                let value = self.take_value(*value);
                 // TODO: out-of-bounds checks
-                match self.take_local_or_ptr(*target) {
-                    ValueOrPtr::Ptr(abs_id) => self.stack[abs_id] = value.into(),
-                    ValueOrPtr::FieldPtr { ptr, field_index } => {
+                match self.take(*target).to_ptr() {
+                    PtrKind::Stack(abs_id) => self.stack[abs_id] = value.into(),
+                    PtrKind::Field { ptr, field_index } => {
                         ptr.borrow_mut().fields[field_index] = value;
                     }
-                    ValueOrPtr::ListIndexPtr { ptr, index } => ptr.borrow_mut()[index] = value,
-                    ValueOrPtr::MapValuePtr { ptr, key } => {
+                    PtrKind::ListIndex { ptr, index } => ptr.borrow_mut()[index] = value,
+                    PtrKind::MapValue { ptr, key } => {
                         ptr.borrow_mut().insert(key.clone(), value);
                     }
-                    _ => unreachable!(),
                 };
                 NOTHING
             }
             Op::AssignToGlobal { target, value } => {
-                let value = self.take_local(*value);
+                let value = self.take_value(*value);
                 debug_assert!(self.frame_start > target.get());
                 self.stack[target.get()] = value.into();
                 NOTHING
@@ -163,42 +187,43 @@ impl<'ir> Interpreter<'ir> {
             Op::Gt(binary) => self.cmp_op(binary, |l, r| l > r),
             Op::Geq(binary) => self.cmp_op(binary, |l, r| l >= r),
             Op::Eq(Binary { left, right }) => {
-                let left = self.take_local(*left);
-                let right = self.take_local(*right);
+                let left = self.take_value(*left);
+                let right = self.take_value(*right);
                 debug_assert_eq!(discriminant(&left), discriminant(&right));
                 Value::Bool(left == right).into()
             }
             Op::Neq(Binary { left, right }) => {
-                let left = self.take_local(*left);
-                let right = self.take_local(*right);
+                let left = self.take_value(*left);
+                let right = self.take_value(*right);
                 debug_assert_eq!(discriminant(&left), discriminant(&right));
                 Value::Bool(left != right).into()
             }
             Op::And(Binary { left, right }) => {
                 let_unwrap!(
                     (Value::Bool(left), Value::Bool(right)) =
-                        (self.take_local(*left), self.take_local(*right))
+                        (self.take_value(*left), self.take_value(*right))
                 );
                 Value::Bool(left && right).into()
             }
             Op::Or(Binary { left, right }) => {
                 let_unwrap!(
                     (Value::Bool(left), Value::Bool(right)) =
-                        (self.take_local(*left), self.take_local(*right))
+                        (self.take_value(*left), self.take_value(*right))
                 );
                 Value::Bool(left || right).into()
             }
             Op::Neg(value) => {
-                let_unwrap!(Value::Int(int) = self.take_local(*value));
+                let_unwrap!(Value::Int(int) = self.take_value(*value));
                 Value::Int(-int).into()
             }
             Op::Not(value) => {
-                let_unwrap!(Value::Bool(bool) = self.take_local(*value));
+                let_unwrap!(Value::Bool(bool) = self.take_value(*value));
                 Value::Bool(!bool).into()
             }
             Op::Constant(value) => Value::from(value.clone()).into(),
             Op::Call { func_id, args } => {
-                self.call_func(*func_id, args, self.frame_start + stmt.local_id.get());
+                let return_value_index = Some(self.frame_start + stmt.local_id.get());
+                self.call_func(*func_id, args, return_value_index);
                 return; // The value is already on the stack.
             }
             Op::Print { args } => {
@@ -215,40 +240,54 @@ impl<'ir> Interpreter<'ir> {
                     if i > 0 {
                         std::fmt::Write::write_str(&mut writer, " ").unwrap();
                     }
-                    let value = self.take_local(*arg_id);
+                    let value = self.get_deref(*arg_id);
                     self.write_value(&mut writer, &value, false).unwrap();
                 }
                 std::fmt::Write::write_str(&mut writer, "\n").unwrap();
+                for arg in args.iter() {
+                    self.call_drop(*arg);
+                }
                 NOTHING
             }
-            Op::Len(collection) => Value::Int(
-                match self.take_local(*collection) {
+            Op::Len(collection) => {
+                let len = match self.get_deref(*collection).deref() {
                     Value::List { ptr, is_string: _ } => ptr.borrow().len(),
                     Value::Map(ptr) => ptr.borrow().len(),
                     _ => unreachable!(),
                 }
                 .try_into()
-                .unwrap(),
-            )
-            .into(),
+                .unwrap();
+                self.call_drop(*collection);
+                Value::Int(len).into()
+            }
             Op::Contains { collection, key } => {
-                let key = self.take_local(*key);
-                Value::Bool(match self.take_local(*collection) {
+                let key = self.take_value(*key);
+                let contains = match self.get_deref(*collection).deref() {
                     Value::List { ptr, is_string: _ } => ptr.borrow().contains(&key),
                     Value::Map(ptr) => ptr.borrow().contains_key(&key),
                     _ => unreachable!(),
-                })
-                .into()
+                };
+                Value::Bool(contains).into()
             }
             Op::Push { list, value } => {
-                let value = self.take_local(*value);
-                let_unwrap!(Value::List { ptr, is_string: _ } = self.take_local(*list));
+                let value = self.take_value(*value);
+                let list_value_guard = self.get_deref(*list);
+                let_unwrap!(Value::List { ptr, is_string: _ } = list_value_guard.deref());
                 ptr.borrow_mut().push(value);
                 NOTHING
             }
+            Op::Insert { map, key, value } => {
+                let key = self.take_value(*key);
+                let value = self.take_value(*value);
+                let map_value_guard = self.get_deref(*map);
+                let_unwrap!(Value::Map(ptr) = map_value_guard.deref());
+                ptr.borrow_mut().insert(key, value);
+                NOTHING
+            }
             Op::RemoveAt { list, index } => {
-                let_unwrap!(Value::Int(index) = self.take_local(*index));
-                let_unwrap!(Value::List { ptr, is_string: _ } = self.deref_ptr(*list));
+                let_unwrap!(Value::Int(index) = self.take_value(*index));
+                let list_value_guard = self.get_deref(*list);
+                let_unwrap!(Value::List { ptr, is_string: _ } = list_value_guard.deref());
                 let mut list = ptr.borrow_mut();
                 if index < 0 || index > list.len() as i64 {
                     todo!("overflow check")
@@ -257,35 +296,36 @@ impl<'ir> Interpreter<'ir> {
             }
             Op::Format { args } => {
                 let mut out = String::new();
-                for local_id in args {
-                    let value = self.take_local(*local_id);
+                for arg in args {
+                    let value = self.get_deref(*arg);
                     self.write_value(&mut out, &value, false).unwrap();
+                }
+                for arg in args {
+                    self.call_drop(*arg);
                 }
                 Value::new_string(out.chars()).into()
             }
             Op::Range { start, end } => {
                 let_unwrap!(
                     (Value::Int(start), Value::Int(end)) =
-                        (self.take_local(*start), self.take_local(*end))
+                        (self.take_value(*start), self.take_value(*end))
                 );
                 Value::Range { start, end }.into()
             }
-            // TODO: this should (deep)copy the original list/map, because shooting yourself
-            // in the foot by modifying the original collection is way too easy
-            Op::IntoIter(iter) => match self.take_local(*iter) {
+            Op::IntoIter(iter) => match self.deepcopy_value(&self.get_deref(*iter)) {
                 Value::Range { start, end } => Value::Range { start, end }.into(),
-                Value::List { ptr, is_string: _ } => ValueOrPtr::ListIter {
+                Value::List { ptr, is_string: _ } => Slot::ListIter {
                     ptr: ptr.clone(),
                     index: 0,
                 },
                 Value::Map(ptr) => {
-                    ValueOrPtr::MapIter(value::MapIter(value::Map::into_keys(ptr.borrow().clone())))
+                    Slot::MapIter(value::MapIter(value::Map::into_keys(ptr.borrow().clone())))
                 }
                 _ => unreachable!(),
             },
             Op::Next { target, iter } => {
-                let is_not_empty = match self.get_local_or_ptr_mut(*iter) {
-                    ValueOrPtr::Value(Value::Range { start, end }) => {
+                let is_not_empty = match self.get_mut(*iter) {
+                    Slot::Value(Value::Range { start, end }) => {
                         let is_not_empty = *start < *end;
                         if is_not_empty {
                             let value = *start;
@@ -294,7 +334,7 @@ impl<'ir> Interpreter<'ir> {
                         }
                         is_not_empty
                     }
-                    ValueOrPtr::ListIter { ptr, index } => {
+                    Slot::ListIter { ptr, index } => {
                         let is_not_empty = *index < ptr.borrow().len();
                         if is_not_empty {
                             let value = ptr.borrow()[*index].clone();
@@ -303,7 +343,7 @@ impl<'ir> Interpreter<'ir> {
                         }
                         is_not_empty
                     }
-                    ValueOrPtr::MapIter(iter) => {
+                    Slot::MapIter(iter) => {
                         let maybe_key = iter.0.next();
                         let is_not_empty = maybe_key.is_some();
                         if let Some(key) = maybe_key {
@@ -316,14 +356,14 @@ impl<'ir> Interpreter<'ir> {
                 Value::Bool(is_not_empty).into()
             }
             Op::List(elements) => Value::new_list(
-                elements.iter().map(|&local_id| self.take_local(local_id)),
+                elements.iter().map(|&local_id| self.take_value(local_id)),
                 false,
             )
             .into(),
             Op::Map(pairs) => Value::new_map(
                 pairs
                     .iter()
-                    .map(|&pair| (self.take_local(pair.key), self.take_local(pair.value))),
+                    .map(|&pair| (self.take_value(pair.key), self.take_value(pair.value))),
             )
             .into(),
             Op::EnumStruct {
@@ -336,25 +376,18 @@ impl<'ir> Interpreter<'ir> {
                     .as_ref()
                     .map(|Variant { index, payload }| value::Variant {
                         index: *index,
-                        payload: payload.map(|local_id| self.take_local(local_id)),
+                        payload: payload.map(|local_id| self.take_value(local_id)),
                     }),
                 fields: fields
                     .iter()
-                    .map(|local_id| self.take_local(*local_id))
+                    .map(|local_id| self.take_value(*local_id))
                     .collect(),
             })
             .into(),
-            Op::Member { expr, field_index } => match self.take_local(*expr) {
-                Value::EnumStruct(ptr) => ValueOrPtr::FieldPtr {
-                    ptr: ptr.clone(),
-                    field_index: *field_index,
-                },
-                _ => unreachable!(),
-            },
             Op::IsVariant {
                 expr,
                 variant_index,
-            } => match self.get_local(*expr) {
+            } => match self.get_value(*expr) {
                 Value::EnumStruct(ptr) => {
                     let value = ptr.borrow();
                     let variant = value.variant.as_ref().unwrap();
@@ -362,7 +395,7 @@ impl<'ir> Interpreter<'ir> {
                 }
                 _ => unreachable!(),
             },
-            Op::GetPayload(expr) => match self.get_local(*expr) {
+            Op::GetPayload(expr) => match self.get_value(*expr) {
                 // What a nightmare.
                 Value::EnumStruct(ptr) => ptr
                     .borrow()
@@ -375,50 +408,50 @@ impl<'ir> Interpreter<'ir> {
                     .into(),
                 _ => unreachable!(),
             },
-            Op::PointToLocal(local_id) => ValueOrPtr::Ptr(self.frame_start + local_id.get()),
-            Op::PointToField {
-                r#struct,
-                field_index,
-            } => {
-                let_unwrap!(Value::EnumStruct(ptr) = self.get_local(*r#struct));
-                ValueOrPtr::FieldPtr {
-                    ptr: ptr.clone(),
-                    field_index: *field_index,
-                }
+            Op::PointToLocal(local_id) => {
+                Slot::Ptr(PtrKind::Stack(self.frame_start + local_id.get()))
             }
             Op::PointToIndex { collection, index } =>
             // TODO: check Int->usize casts and out-of-bounds
             {
-                let index = self.take_local(*index);
-                match (self.get_local(*collection), index) {
-                    (Value::List { ptr, .. }, Value::Int(index)) => ValueOrPtr::ListIndexPtr {
+                let index = self.take_value(*index);
+                match (self.get_deref(*collection).deref(), index) {
+                    (Value::List { ptr, .. }, Value::Int(index)) => Slot::Ptr(PtrKind::ListIndex {
                         ptr: ptr.clone(),
-                        index: index as usize,
-                    },
-                    (Value::Map(ptr), key) => ValueOrPtr::MapValuePtr {
+                        index: index as _,
+                    }),
+                    (Value::Map(ptr), key) => Slot::Ptr(PtrKind::MapValue {
                         ptr: ptr.clone(),
                         key,
-                    },
+                    }),
                     _ => unreachable!(),
                 }
             }
-            Op::Copy(local_id) => self
-                .deepcopy_value_or_ptr(self.get_local_or_ptr(*local_id))
-                .into(),
-            Op::Deref(local_id) => self.deref_ptr(*local_id).into(),
+            Op::PointToField { expr, field_index } => match self.get_deref(*expr).deref() {
+                Value::EnumStruct(ptr) => Slot::Ptr(PtrKind::Field {
+                    ptr: ptr.clone(),
+                    field_index: *field_index,
+                }),
+                _ => unreachable!(),
+            },
+            Op::Copy(local_id) => self.deepcopy_value(&self.get_deref(*local_id)).into(),
             Op::Global(global_id) => match &self.stack[global_id.get()] {
                 // Shallow copy, since the value cannot be mutated anyway.
-                ValueOrPtr::Value(value) => value.clone().into(),
+                Slot::Value(value) => value.clone().into(),
                 _ => unreachable!(),
             },
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
             Op::Nothing => Value::Nothing.into(),
             Op::Drop(local_id) => {
-                self.drop_value_ptr(*local_id);
+                self.call_drop(*local_id);
+                NOTHING
+            }
+            Op::DropInPlace(local_id) => {
+                self.call_drop_in_place(*local_id);
                 NOTHING
             }
             Op::ToChar(local_id) => {
-                let_unwrap!(Value::Int(int) = self.take_local(*local_id));
+                let_unwrap!(Value::Int(int) = self.take_value(*local_id));
                 let Ok(u32) = int.try_into() else {
                     panic!("Cannot convert out-of-bounds int '{int}' to 'char'");
                 };
@@ -428,15 +461,15 @@ impl<'ir> Interpreter<'ir> {
                 Value::Char(char).into()
             }
             Op::ToInt(local_id) => {
-                let_unwrap!(Value::Char(char) = self.get_local(*local_id));
+                let_unwrap!(Value::Char(char) = self.get_value(*local_id));
                 Value::Int(Int::from(*char as u32)).into()
             }
             Op::ToC { value, c_type } => {
-                let value = self.take_local(*value);
+                let value = self.take_value(*value);
                 Value::CValue(self.value_to_c_value(value, c_type)).into()
             }
             Op::FromC { value, c_type: _ } => {
-                let Value::CValue(c_value) = self.take_local(*value) else {
+                let Value::CValue(c_value) = self.take_value(*value) else {
                     unreachable!()
                 };
                 match c_value {
@@ -465,8 +498,8 @@ impl<'ir> Interpreter<'ir> {
                 .into()
             }
             Op::CGetField { value, field_index } => {
-                let_unwrap!(Value::CValue(c_value) = self.take_local(*value));
-                let_unwrap!(Value::Int(field_index) = self.take_local(*field_index));
+                let_unwrap!(Value::CValue(c_value) = self.take_value(*value));
+                let_unwrap!(Value::Int(field_index) = self.take_value(*field_index));
                 let Ok(field_index) = i64::try_into(field_index) else {
                     // TODO: Inne-native panic
                     panic!("Field index '{}' is out of bounds", field_index);
@@ -490,7 +523,7 @@ impl<'ir> Interpreter<'ir> {
                 let Value::List {
                     ptr,
                     is_string: false,
-                } = self.get_local(*fields)
+                } = self.get_value(*fields)
                 else {
                     unreachable!()
                 };
@@ -549,9 +582,9 @@ impl<'ir> Interpreter<'ir> {
                     },
                     Value::CType(return_type),
                 ) = (
-                    self.take_local(*dll),
-                    self.take_local(*arg_types),
-                    self.take_local(*return_type),
+                    self.take_value(*dll),
+                    self.take_value(*arg_types),
+                    self.take_value(*return_type),
                 )
                 else {
                     unreachable!()
@@ -595,7 +628,7 @@ impl<'ir> Interpreter<'ir> {
                         ptr: arg_list,
                         is_string: false,
                     },
-                ) = (self.take_local(*dll_func), self.take_local(*arg_list))
+                ) = (self.take_value(*dll_func), self.take_value(*arg_list))
                 else {
                     unreachable!();
                 };
@@ -654,7 +687,7 @@ impl<'ir> Interpreter<'ir> {
     }
 
     /// `return_value_index` is the index on the stack at which to place the return value.
-    fn call_func(&mut self, func_id: FuncId, args: &[LocalId], return_value_index: usize) {
+    fn call_func(&mut self, func_id: FuncId, args: &[LocalId], return_value_index: Option<usize>) {
         let func = &self.funcs[func_id.get()];
         let prev_frame_start = self.frame_start;
 
@@ -668,14 +701,87 @@ impl<'ir> Interpreter<'ir> {
             }
             // Run function.
             _self.run_blocks(&func.blocks);
-            // Move return value.
-            _self.stack[return_value_index] =
-                std::mem::replace(&mut _self.stack[_self.frame_start], NOTHING);
+
+            // Move return value, if there is one.
+            if let Some(index) = return_value_index {
+                _self.stack[index] =
+                    std::mem::replace(&mut _self.stack[_self.frame_start], NOTHING);
+            }
         });
     }
 
-    fn int_op(&mut self, binary: &Binary, f: impl FnOnce(Int, Int) -> Int) -> ValueOrPtr {
-        match (self.take_local(binary.left), self.take_local(binary.right)) {
+    fn call_drop(&mut self, arg: LocalId) {
+        if let Slot::Value(_) = self.get(arg) {
+            let ptr = PtrKind::Stack(self.frame_start + arg.get());
+            self.with_stack_frame(2, |_self| {
+                _self.set_local(LocalId(1), ptr);
+                _self.call_drop_in_place(LocalId(1));
+            })
+        }
+        // Drop the value in Rust as well.
+        let _ = self.take(arg);
+    }
+
+    fn call_drop_in_place(&mut self, arg: LocalId) {
+        let_unwrap!(Slot::Ptr(ptr) = self.get(arg));
+        let ptr = ptr.clone();
+
+        self.with_stack_frame(3, |_self| {
+            // Only user-defined types (and values containing user-defined types)
+            // need special drop handling.
+            let guard = _self.deref_ptr(&ptr);
+            match guard.deref() {
+                Value::EnumStruct(enum_struct_ptr) => {
+                    let enum_struct_ptr = enum_struct_ptr.clone();
+                    drop(guard);
+                    let enum_struct = enum_struct_ptr.borrow();
+                    // Check if the type has a drop callback registered.
+                    if let Some(on_drop_func_id) = _self.types[enum_struct.type_id.get()].on_drop {
+                        _self.set_local(LocalId(1), Slot::Ptr(ptr));
+                        _self.call_func(on_drop_func_id, &[LocalId(1)], None);
+                    }
+                    for i in 0..enum_struct.fields.len() {
+                        let field_ptr = PtrKind::Field {
+                            ptr: enum_struct_ptr.clone(),
+                            field_index: i,
+                        };
+                        _self.set_local(LocalId(1), Slot::Ptr(field_ptr));
+                        _self.call_drop_in_place(LocalId(1));
+                    }
+                }
+                Value::List {
+                    ptr,
+                    is_string: false,
+                } => {
+                    let list = std::mem::take(ptr.borrow_mut().deref_mut());
+                    drop(guard);
+                    for element in list {
+                        _self.set_local(LocalId(1), element);
+                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.call_drop_in_place(LocalId(2));
+                    }
+                }
+                Value::Map(ptr) => {
+                    let map = std::mem::take(ptr.borrow_mut().deref_mut());
+                    drop(guard);
+                    for (key, value) in map {
+                        // Drop key
+                        _self.set_local(LocalId(1), key);
+                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.call_drop_in_place(LocalId(2));
+                        // Drop value
+                        _self.set_local(LocalId(1), value);
+                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.call_drop_in_place(LocalId(2));
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn int_op(&mut self, binary: &Binary, f: impl FnOnce(Int, Int) -> Int) -> Slot {
+        match (self.take_value(binary.left), self.take_value(binary.right)) {
             (Value::Int(left), Value::Int(right)) => Value::Int(f(left, right)).into(),
             (Value::Nothing, _) => unreachable!("Left side is 'Nothing'"),
             (_, Value::Nothing) => unreachable!("Right side is 'Nothing'"),
@@ -683,8 +789,8 @@ impl<'ir> Interpreter<'ir> {
         }
     }
 
-    fn cmp_op(&mut self, binary: &Binary, f: impl FnOnce(Int, Int) -> bool) -> ValueOrPtr {
-        match (self.take_local(binary.left), self.take_local(binary.right)) {
+    fn cmp_op(&mut self, binary: &Binary, f: impl FnOnce(Int, Int) -> bool) -> Slot {
+        match (self.take_value(binary.left), self.take_value(binary.right)) {
             (Value::Int(left), Value::Int(right)) => Value::Bool(f(left, right)).into(),
             (Value::Nothing, _) => unreachable!("Left side is 'Nothing'"),
             (_, Value::Nothing) => unreachable!("Right side is 'Nothing'"),
@@ -809,50 +915,6 @@ impl<'ir> Interpreter<'ir> {
         }
     }
 
-    fn drop_value_ptr(&mut self, ptr_local_id: LocalId) {
-        let_unwrap!(&ValueOrPtr::Ptr(abs_id) = self.get_local_or_ptr(ptr_local_id));
-        match &mut self.stack[abs_id] {
-            ValueOrPtr::Value(Value::EnumStruct(ptr)) => {
-                // The Rc is unwrapped, which assumes it is uniquely owned.
-                // This is fine, because Inne values are always uniquely owned unless
-                // there are pointers to them, and values outlives pointers to them,
-                // so they should be uniquely owned when dropped.
-                let enum_struct = value::Ptr::get_mut(ptr).unwrap().get_mut();
-                let type_info = &self.types[enum_struct.type_id.get()];
-
-                if let Some(func_id) = type_info.on_drop {
-                    self.call_func(func_id, &[ptr_local_id], abs_id);
-                }
-            }
-            // Builtin types do not have 'on_drop' callbacks.
-            ValueOrPtr::Value(_) => {}
-
-            // 'on_drop' callbacks are only executed when values are dropped.
-            // This is fine, because pointers to values are always dropped before values themselves.
-            _ => {}
-        }
-        self.stack[abs_id] = NOTHING;
-    }
-
-    fn apply_to_value<T>(&self, value_or_ptr: &ValueOrPtr, func: impl FnOnce(&Value) -> T) -> T {
-        match value_or_ptr {
-            ValueOrPtr::Value(value) => func(value),
-            ValueOrPtr::Ptr(abs_id) => match &self.stack[*abs_id] {
-                ValueOrPtr::Value(value) => func(value),
-                _ => unreachable!(),
-            },
-            // TODO: bounds checks
-            ValueOrPtr::FieldPtr { ptr, field_index } => func(&ptr.borrow().fields[*field_index]),
-            ValueOrPtr::ListIndexPtr { ptr, index } => func(&ptr.borrow()[*index]),
-            ValueOrPtr::MapValuePtr { ptr, key } => func(&ptr.borrow()[key]),
-            ValueOrPtr::ListIter { .. } | ValueOrPtr::MapIter(_) => unreachable!(),
-        }
-    }
-
-    fn deepcopy_value_or_ptr(&self, value_or_ptr: &ValueOrPtr) -> Value {
-        self.apply_to_value(value_or_ptr, |value| self.deepcopy_value(value))
-    }
-
     fn deepcopy_value(&self, value: &Value) -> Value {
         match value {
             Value::Nothing => Value::Nothing,
@@ -899,12 +961,6 @@ impl<'ir> Interpreter<'ir> {
             slice.iter().map(|element| self.deepcopy_value(element)),
             is_string,
         )
-    }
-
-    fn deref_ptr(&self, local_id: LocalId) -> Value {
-        let value_or_ptr = self.get_local_or_ptr(local_id);
-        debug_assert!(!matches!(value_or_ptr, ValueOrPtr::Value(_)));
-        self.apply_to_value(value_or_ptr, Value::clone)
     }
 
     fn value_to_c_value(&self, value: Value, c_type: &CType) -> CValue {

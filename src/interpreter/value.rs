@@ -103,41 +103,93 @@ pub struct Variant {
 }
 
 #[derive(Debug)]
-pub enum ValueOrPtr {
+pub enum Slot {
     Value(Value),
-    /// Pointer to a value on the stack.
-    /// Only valid for the duration of the current function.
-    Ptr(usize),
-    FieldPtr {
-        ptr: Ptr<EnumStruct>,
-        field_index: usize,
-    },
-    ListIndexPtr {
-        ptr: Ptr<List>,
-        index: usize,
-    },
-    MapValuePtr {
-        ptr: Ptr<Map>,
-        key: Value,
-    },
-    ListIter {
-        ptr: Ptr<List>,
-        index: usize,
-    },
+    Ptr(PtrKind),
+    ListIter { ptr: Ptr<List>, index: usize },
     MapIter(MapIter),
 }
 
-impl ValueOrPtr {
+impl Slot {
     pub const NOTHING: Self = Self::Value(Value::Nothing);
 
     pub const fn is_nothing(&self) -> bool {
-        matches!(self, ValueOrPtr::Value(Value::Nothing))
+        matches!(self, Slot::Value(Value::Nothing))
+    }
+
+    pub fn to_value(self) -> Value {
+        match self {
+            Self::Value(value) => value,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn to_value_ref(&self) -> &Value {
+        match self {
+            Self::Value(value) => value,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn to_ptr(self) -> PtrKind {
+        match self {
+            Self::Ptr(ptr) => ptr,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn to_ptr_ref(&self) -> &PtrKind {
+        match self {
+            Self::Ptr(ptr) => ptr,
+            _ => unreachable!(),
+        }
     }
 }
 
-impl From<Value> for ValueOrPtr {
+impl From<Value> for Slot {
     fn from(value: Value) -> Self {
         Self::Value(value)
+    }
+}
+
+impl From<PtrKind> for Slot {
+    fn from(ptr: PtrKind) -> Self {
+        Self::Ptr(ptr)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PtrKind {
+    /// Pointer to a value on the stack.
+    /// Only valid for the duration of the current function.
+    Stack(usize),
+    Field {
+        ptr: Ptr<EnumStruct>,
+        field_index: usize,
+    },
+    ListIndex {
+        ptr: Ptr<List>,
+        index: usize,
+    },
+    MapValue {
+        ptr: Ptr<Map>,
+        key: Value,
+    },
+}
+
+pub enum PtrDeref<'a> {
+    Ref(&'a Value),
+    Cell(std::cell::Ref<'a, Value>),
+}
+
+impl std::ops::Deref for PtrDeref<'_> {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Ref(value) => value,
+            Self::Cell(guard) => guard,
+        }
     }
 }
 

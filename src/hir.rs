@@ -95,6 +95,7 @@ pub enum FuncBody {
 pub struct Param {
     pub var_id: VarId,
     pub name: Name,
+    pub is_ref: bool,
     pub r#type: Spanned<Type>,
 }
 
@@ -207,7 +208,6 @@ pub enum Type {
     Bool,
     Char,
     Range,
-    Ref(Box<Self>),
     List(Box<Self>),
     Map {
         key: Box<Self>,
@@ -240,24 +240,8 @@ impl Type {
         Self::List(Box::new(Self::Char))
     }
 
-    pub fn wrap_ref(self) -> Self {
-        Self::Ref(Box::new(self))
-    }
-
     pub fn is_known(&self) -> bool {
         *self != Self::UNKNOWN && *self != Self::UnknownGeneric
-    }
-
-    pub fn is_ref(&self) -> bool {
-        matches!(self, Self::Ref(_))
-    }
-
-    /// Assumes `self` is a [Type::Ref].
-    pub fn unref(self) -> Type {
-        match self {
-            Self::Ref(r#type) => *r#type,
-            _ => unreachable!(),
-        }
     }
 
     pub fn or<'a>(&'a self, other: &'a Self) -> &'a Self {
@@ -270,7 +254,6 @@ impl Type {
         match self {
             Nothing | Int | Bool | Char | Range | UnknownGeneric | CValue | CType | Dll
             | DllFunc => self.clone(),
-            Ref(value) => Ref(Box::new(value.with_generics(generics))),
             List(element) => List(Box::new(element.with_generics(generics))),
             Map { key, value } => Map {
                 key: Box::new(key.with_generics(generics)),
@@ -308,7 +291,7 @@ pub enum Expr {
     Index(Index),
     Member(Member),
     Range(Range),
-    Var(VarId),
+    Var(Var),
     Global(GlobalId),
     Int(Int),
     Bool(bool),
@@ -318,19 +301,6 @@ pub enum Expr {
     Builtin(Builtin),
     /// Invalid expression with unknown content.
     Unknown,
-    /// Only for Typed-HIR
-    VarRef(VarId),
-    /// Only for Typed-HIR
-    Deref(Box<Self>),
-    /// Only for Typed-HIR
-    Copy(Box<Self>),
-}
-
-impl Expr {
-    pub(crate) fn wrap_in_place(&mut self, wrap: impl FnOnce(Box<Self>) -> Self) {
-        const TEMP: Expr = Expr::Bool(false);
-        *self = wrap(Box::new(std::mem::replace(self, TEMP)));
-    }
 }
 
 pub type SpannedExpr = Spanned<Expr>;
@@ -369,6 +339,11 @@ pub enum Builtin {
     },
     Push {
         list: Box<SpannedExpr>,
+        value: Box<SpannedExpr>,
+    },
+    Insert {
+        map: Box<SpannedExpr>,
+        key: Box<SpannedExpr>,
         value: Box<SpannedExpr>,
     },
     RemoveAt {
@@ -463,7 +438,7 @@ pub struct Pair {
 
 #[derive(Debug, Clone)]
 pub struct Index {
-    pub expr: Box<SpannedExpr>,
+    pub collection: Box<SpannedExpr>,
     pub index: Box<SpannedExpr>,
 }
 
@@ -482,6 +457,12 @@ pub struct Member {
 pub struct Range {
     pub start: Box<SpannedExpr>,
     pub end: Box<SpannedExpr>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Var {
+    pub id: VarId,
+    pub is_ref_param: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -692,7 +673,7 @@ struct Constructor<'ast> {
     modules: Vec<Module<'ast>>,
     generics: &'ast [Name],
     used_generics: Vec<bool>,
-    scopes: Vec<HashMap<SymbolId, Spanned<VarId>>>,
+    scopes: Vec<HashMap<SymbolId, Spanned<Var>>>,
     cycle_checker: CycleChecker,
     main_func_symbol_id: SymbolId,
 
@@ -1196,7 +1177,7 @@ impl<'ast> Constructor<'ast> {
                     let value = self.map_expr(value);
                     // The declaration should be added *after* the value is analyzed,
                     // to prevent cyclic variable definitions.
-                    let (id, _) = self.add_local(*name);
+                    let (id, _) = self.add_local(*name, false);
                     out_stmts.push(Stmt::VarDef(VarDef {
                         id,
                         name: *name,
@@ -1247,7 +1228,7 @@ impl<'ast> Constructor<'ast> {
                 ast::StmtKind::For(ast::For { var, iter, body }) => {
                     let iter = self.map_expr(iter);
                     self.in_scope(|_self| {
-                        let (var_id, _) = _self.add_local(*var);
+                        let (var_id, _) = _self.add_local(*var, false);
                         let body = _self.map_stmts(body);
                         out_stmts.push(Stmt::For(For {
                             var_id,
@@ -1288,19 +1269,16 @@ impl<'ast> Constructor<'ast> {
 
     #[must_use]
     fn map_param(&mut self, param: &'ast ast::Param) -> Param {
-        let (var_id, maybe_prev_param_var_id) = self.add_local(param.name);
+        let (var_id, maybe_prev_param_var_id) = self.add_local(param.name, param.is_ref);
         if let Some(prev_param_var_id) = maybe_prev_param_var_id {
             let prev_span = self.local_spans[prev_param_var_id.get()];
             report_duplicate(&mut self.errors, "Parameter", param.name, prev_span);
         }
-        let (r#type, type_span) = self.map_type(&param.r#type);
         Param {
             var_id,
             name: param.name,
-            r#type: match param.reference {
-                Some(ref_span) => (Type::Ref(Box::new(r#type)), ref_span.union(type_span)),
-                None => (r#type, type_span),
-            },
+            is_ref: param.is_ref,
+            r#type: self.map_type(&param.r#type),
         }
     }
 
@@ -1312,7 +1290,7 @@ impl<'ast> Constructor<'ast> {
                 variant_index: usize::MAX,
                 name: *name,
                 payload: payload.map(|name| {
-                    let (var_id, _) = self.add_local(name);
+                    let (var_id, _) = self.add_local(name, false);
                     (var_id, name)
                 }),
             },
@@ -1356,7 +1334,7 @@ impl<'ast> Constructor<'ast> {
             }),
             ast::Expr::EnumStructLiteral(literal) => self.map_enum_struct_literal(literal),
             ast::Expr::Index(ast::Index { expr, index }) => Expr::Index(Index {
-                expr: Box::new(self.map_expr(expr)),
+                collection: Box::new(self.map_expr(expr)),
                 index: Box::new(self.map_expr(index)),
             }),
             ast::Expr::Member(ast::Member { expr, member }) => Expr::Member(Member {
@@ -1393,13 +1371,13 @@ impl<'ast> Constructor<'ast> {
     }
 
     fn map_var(&mut self, name: Name) -> Expr {
-        if let Some((id, _)) = self
+        if let Some((var, _)) = self
             .scopes
             .iter()
             .rev()
             .find_map(|scope| scope.get(&name.0))
         {
-            return Expr::Var(*id);
+            return Expr::Var(*var);
         }
         if name.0 == "PROJECT_DIR" {
             return Expr::Builtin(Builtin::ProjectDir);
@@ -1416,7 +1394,7 @@ impl<'ast> Constructor<'ast> {
         // TODO: add similarly named variables as context
         self.errors
             .add(format!("Unknown variable '{}'", name.0), name.1);
-        Expr::Var(VarId::UNKNOWN)
+        Expr::Unknown
     }
 
     fn map_call(&mut self, name: Name, args: &'ast [ast::SpannedExpr]) -> Expr {
@@ -1481,6 +1459,11 @@ impl<'ast> Constructor<'ast> {
                     check_arg_count!(2, "'push' {} takes two arguments: a list and a value");
                     get_args!(list, value);
                     Builtin::Push { list, value }
+                }
+                "insert" => {
+                    check_arg_count!(3, "'insert' {} takes three arguments: a map, a key, and a value");
+                    get_args!(map, key, value);
+                    Builtin::Insert { map, key, value }
                 }
                 "remove_at" => {
                     check_arg_count!(2, "'remove_at' {} takes two arguments: a list and an index");
@@ -1913,11 +1896,16 @@ impl<'ast> Constructor<'ast> {
     }
 
     #[must_use]
-    fn add_local(&mut self, name: Name) -> (VarId, Option<VarId>) {
+    fn add_local(&mut self, name: Name, is_ref_param: bool) -> (VarId, Option<VarId>) {
         let id = VarId(self.local_spans.len());
+        let var = Var { id, is_ref_param };
         self.local_spans.push(name.1);
-        let prev = self.scopes.last_mut().unwrap().insert(name.0, (id, name.1));
-        (id, prev.map(|(id, _)| id))
+        let prev = self
+            .scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.0, (var, name.1));
+        (id, prev.map(|(var, _)| var.id))
     }
 
     #[must_use]
