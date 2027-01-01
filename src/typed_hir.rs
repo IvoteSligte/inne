@@ -11,6 +11,8 @@ pub use crate::hir::{
 use crate::{Context, Error, Errors, Span, Spanned, SymbolId, hir, mir};
 
 // TODO: detect an EnumStruct being created in its own on_drop function (which causes infinite recursion)
+// TODO: detect an EnumStruct being copied in its own copy_func function (which causes infinite recursion)
+// TODO: error when the reference argument is modified in a copy_func function
 
 mod display;
 mod generic;
@@ -176,6 +178,7 @@ impl<'hir> TypeChecker<'hir> {
     fn check_types(&mut self) {
         for EnumStruct {
             on_drop,
+            copy_func,
             id: type_id,
             source_id: _,
             name,
@@ -187,6 +190,9 @@ impl<'hir> TypeChecker<'hir> {
             self.with_generics(generics, |_self| {
                 if let Some(on_drop) = on_drop {
                     _self.check_on_drop_func(*on_drop, *type_id, *name, generics.len());
+                }
+                if let Some(copy_func) = copy_func {
+                    _self.check_copy_func(*copy_func, *type_id, *name, generics.len());
                 }
                 for field in fields {
                     _self.check_type(&field.r#type);
@@ -1337,28 +1343,57 @@ impl<'hir> TypeChecker<'hir> {
             return;
         }
         let param = &func.params[0];
-        let matches = param.is_ref
-            && match &param.r#type.0 {
-                Type::Named { id, generics } => *id == type_id && generics.len() == num_generics,
-                _ => false,
-            };
+        let matches = param.is_ref && matches_named_type(&param.r#type.0, type_id, num_generics);
         if !matches {
-            // "<?, ?>" for num_generics == 2
-            let mut generics = String::new();
-            if num_generics > 0 {
-                generics.push('<');
-                for i in 0..num_generics {
-                    if i > 0 {
-                        generics.push_str(", ");
-                    }
-                    generics.push('?');
-                }
-                generics.push('>')
-            }
             self.errors.add(
                 format!(
                     "The 'on_drop' function must take 'ref {}{}'",
-                    name.0, generics
+                    name.0,
+                    DisplayUnknownGenerics { num_generics }
+                ),
+                span,
+            )
+        }
+    }
+
+    fn check_copy_func(
+        &mut self,
+        (func_id, span): Spanned<FuncId>,
+        type_id: TypeId,
+        name: Name,
+        num_generics: usize,
+    ) {
+        let func = &self.func_signatures[func_id.get()];
+        if func.params.len() != 1 {
+            self.errors.add(
+                format!(
+                    "'copy_func' functions take one argument: a ref the value being copied, but found {}",
+                    func.params.len(),
+                ),
+                span,
+            );
+            return;
+        }
+        let param = &func.params[0];
+        let matches_param =
+            param.is_ref && matches_named_type(&param.r#type.0, type_id, num_generics);
+        if !matches_param {
+            self.errors.add(
+                format!(
+                    "The 'copy_func' function must take 'ref {}{}'",
+                    name.0,
+                    DisplayUnknownGenerics { num_generics }
+                ),
+                span,
+            )
+        }
+        let matches_return = matches_named_type(&func.return_type.0, type_id, num_generics);
+        if !matches_return {
+            self.errors.add(
+                format!(
+                    "The 'copy_func' function must return '{}{}'",
+                    name.0,
+                    DisplayUnknownGenerics { num_generics }
                 ),
                 span,
             )
@@ -1499,4 +1534,34 @@ fn does_not_conform_to(left: &Type, right: &Type) -> bool {
         && right.is_known()
         && !matches!(right, Type::Generic(_))
         && expand_not_equal!(left, right, does_not_conform_to)
+}
+
+fn matches_named_type(r#type: &Type, expected_id: TypeId, expected_num_generics: usize) -> bool {
+    match r#type {
+        Type::Named { id, generics } => {
+            *id == expected_id && generics.len() == expected_num_generics
+        }
+        _ => false,
+    }
+}
+
+struct DisplayUnknownGenerics {
+    num_generics: usize,
+}
+
+impl std::fmt::Display for DisplayUnknownGenerics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // "<?, ?>" for num_generics == 2
+        if self.num_generics > 0 {
+            f.write_str("<")?;
+            for i in 0..self.num_generics {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                f.write_str("?")?;
+            }
+            f.write_str(">")?;
+        }
+        Ok(())
+    }
 }

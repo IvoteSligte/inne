@@ -51,7 +51,10 @@ impl<'ir> Interpreter<'ir> {
         let start_func_id = mir.funcs.len() - 1;
         debug_assert_eq!(&mir.funcs[start_func_id].name, "%start");
         let return_index = mir.num_globals;
-        _self.call_func(FuncId(start_func_id), &[], Some(return_index));
+        _self.stack[return_index] = _self
+            .call_func(FuncId(start_func_id), &[], true)
+            .unwrap()
+            .into();
         debug_assert!(
             _self.stack[return_index].is_nothing(),
             "%start returned {:?}, expected Nothing",
@@ -100,6 +103,15 @@ impl<'ir> Interpreter<'ir> {
             PtrKind::Field { ptr, field_index } => {
                 map(ptr, |enum_struct| &enum_struct.fields[*field_index])
             }
+            PtrKind::VariantPayload { ptr } => map(ptr, |enum_struct| {
+                enum_struct
+                    .variant
+                    .as_ref()
+                    .unwrap()
+                    .payload
+                    .as_ref()
+                    .unwrap()
+            }),
             PtrKind::ListIndex { ptr, index } => map(ptr, |list| &list[*index]),
             PtrKind::MapValue { ptr, key } => map(ptr, |map| &map[key]),
         }
@@ -125,7 +137,7 @@ impl<'ir> Interpreter<'ir> {
     }
 
     /// Assumes that the stack frame is set to the given ID's frame.
-    fn set_local(&mut self, id: LocalId, value: impl Into<Slot>) {
+    fn set(&mut self, id: LocalId, value: impl Into<Slot>) {
         self.stack[self.frame_start + id.get()] = value.into();
     }
 
@@ -163,6 +175,15 @@ impl<'ir> Interpreter<'ir> {
                     PtrKind::Stack(abs_id) => self.stack[abs_id] = value.into(),
                     PtrKind::Field { ptr, field_index } => {
                         ptr.borrow_mut().fields[field_index] = value;
+                    }
+                    PtrKind::VariantPayload { ptr } => {
+                        *ptr.borrow_mut()
+                            .variant
+                            .as_mut()
+                            .unwrap()
+                            .payload
+                            .as_mut()
+                            .unwrap() = value
                     }
                     PtrKind::ListIndex { ptr, index } => ptr.borrow_mut()[index] = value,
                     PtrKind::MapValue { ptr, key } => {
@@ -221,11 +242,7 @@ impl<'ir> Interpreter<'ir> {
                 Value::Bool(!bool).into()
             }
             Op::Constant(value) => Value::from(value.clone()).into(),
-            Op::Call { func_id, args } => {
-                let return_value_index = Some(self.frame_start + stmt.local_id.get());
-                self.call_func(*func_id, args, return_value_index);
-                return; // The value is already on the stack.
-            }
+            Op::Call { func_id, args } => self.call_func(*func_id, args, true).unwrap().into(),
             Op::Print { args } => {
                 struct StdoutWriter(Stdout);
 
@@ -312,17 +329,24 @@ impl<'ir> Interpreter<'ir> {
                 );
                 Value::Range { start, end }.into()
             }
-            Op::IntoIter(iter) => match self.deepcopy_value(&self.get_deref(*iter)) {
-                Value::Range { start, end } => Value::Range { start, end }.into(),
-                Value::List { ptr, is_string: _ } => Slot::ListIter {
-                    ptr: ptr.clone(),
-                    index: 0,
-                },
-                Value::Map(ptr) => {
-                    Slot::MapIter(value::MapIter(value::Map::into_keys(ptr.borrow().clone())))
+            Op::IntoIter(iter) => {
+                let value = match self.get(*iter) {
+                    Slot::Value(_) => self.take(*iter).to_value(),
+                    Slot::Ptr(_) => self.call_copy(*iter),
+                    _ => unreachable!(),
+                };
+                match value {
+                    Value::Range { start, end } => Value::Range { start, end }.into(),
+                    Value::List { ptr, is_string: _ } => Slot::ListIter {
+                        ptr: ptr.clone(),
+                        index: 0,
+                    },
+                    Value::Map(ptr) => {
+                        Slot::MapIter(value::MapIter(value::Map::into_keys(ptr.borrow().clone())))
+                    }
+                    _ => unreachable!(),
                 }
-                _ => unreachable!(),
-            },
+            }
             Op::Next { target, iter } => {
                 let is_not_empty = match self.get_mut(*iter) {
                     Slot::Value(Value::Range { start, end }) => {
@@ -330,7 +354,7 @@ impl<'ir> Interpreter<'ir> {
                         if is_not_empty {
                             let value = *start;
                             *start += 1;
-                            self.set_local(*target, Value::Int(value));
+                            self.set(*target, Value::Int(value));
                         }
                         is_not_empty
                     }
@@ -339,7 +363,7 @@ impl<'ir> Interpreter<'ir> {
                         if is_not_empty {
                             let value = ptr.borrow()[*index].clone();
                             *index += 1;
-                            self.set_local(*target, value);
+                            self.set(*target, value);
                         }
                         is_not_empty
                     }
@@ -347,7 +371,7 @@ impl<'ir> Interpreter<'ir> {
                         let maybe_key = iter.0.next();
                         let is_not_empty = maybe_key.is_some();
                         if let Some(key) = maybe_key {
-                            self.set_local(*target, key);
+                            self.set(*target, key);
                         }
                         is_not_empty
                     }
@@ -434,7 +458,7 @@ impl<'ir> Interpreter<'ir> {
                 }),
                 _ => unreachable!(),
             },
-            Op::Copy(local_id) => self.deepcopy_value(&self.get_deref(*local_id)).into(),
+            Op::Copy(local_id) => self.call_copy(*local_id).into(),
             Op::Global(global_id) => match &self.stack[global_id.get()] {
                 // Shallow copy, since the value cannot be mutated anyway.
                 Slot::Value(value) => value.clone().into(),
@@ -661,10 +685,10 @@ impl<'ir> Interpreter<'ir> {
                 }
             }
         };
-        self.set_local(stmt.local_id, value_or_ptr);
+        self.set(stmt.local_id, value_or_ptr);
     }
 
-    fn with_stack_frame(&mut self, frame_len: usize, f: impl FnOnce(&mut Self)) {
+    fn with_stack_frame<T>(&mut self, frame_len: usize, f: impl FnOnce(&mut Self) -> T) -> T {
         // Push stack frame.
         let prev_frame_start = self.frame_start;
         let prev_frame_end = self.frame_end;
@@ -675,19 +699,27 @@ impl<'ir> Interpreter<'ir> {
                 .extend((self.stack.len()..self.frame_end).map(|_| NOTHING));
         }
         // Execute code in stack frame.
-        f(self);
+        let value = f(self);
 
         // Clean up the stack to make debugging the compiler easier.
-        for value_or_ptr in &mut self.stack[self.frame_start..self.frame_end] {
-            *value_or_ptr = NOTHING;
+        for slot in &mut self.stack[self.frame_start..self.frame_end] {
+            *slot = NOTHING;
         }
         // Pop stack frame.
         self.frame_start = prev_frame_start;
         self.frame_end = prev_frame_end;
+        // Return value.
+        value
     }
 
     /// `return_value_index` is the index on the stack at which to place the return value.
-    fn call_func(&mut self, func_id: FuncId, args: &[LocalId], return_value_index: Option<usize>) {
+    #[must_use]
+    fn call_func(
+        &mut self,
+        func_id: FuncId,
+        args: &[LocalId],
+        has_return_value: bool,
+    ) -> Option<Value> {
         let func = &self.funcs[func_id.get()];
         let prev_frame_start = self.frame_start;
 
@@ -703,18 +735,16 @@ impl<'ir> Interpreter<'ir> {
             _self.run_blocks(&func.blocks);
 
             // Move return value, if there is one.
-            if let Some(index) = return_value_index {
-                _self.stack[index] =
-                    std::mem::replace(&mut _self.stack[_self.frame_start], NOTHING);
-            }
-        });
+            has_return_value
+                .then(|| std::mem::replace(&mut _self.stack[_self.frame_start], NOTHING).to_value())
+        })
     }
 
     fn call_drop(&mut self, arg: LocalId) {
         if let Slot::Value(_) = self.get(arg) {
             let ptr = PtrKind::Stack(self.frame_start + arg.get());
             self.with_stack_frame(2, |_self| {
-                _self.set_local(LocalId(1), ptr);
+                _self.set(LocalId(1), ptr);
                 _self.call_drop_in_place(LocalId(1));
             })
         }
@@ -737,15 +767,15 @@ impl<'ir> Interpreter<'ir> {
                     let enum_struct = enum_struct_ptr.borrow();
                     // Check if the type has a drop callback registered.
                     if let Some(on_drop_func_id) = _self.types[enum_struct.type_id.get()].on_drop {
-                        _self.set_local(LocalId(1), Slot::Ptr(ptr));
-                        _self.call_func(on_drop_func_id, &[LocalId(1)], None);
+                        _self.set(LocalId(1), Slot::Ptr(ptr));
+                        let _ = _self.call_func(on_drop_func_id, &[LocalId(1)], false);
                     }
                     for i in 0..enum_struct.fields.len() {
                         let field_ptr = PtrKind::Field {
                             ptr: enum_struct_ptr.clone(),
                             field_index: i,
                         };
-                        _self.set_local(LocalId(1), Slot::Ptr(field_ptr));
+                        _self.set(LocalId(1), Slot::Ptr(field_ptr));
                         _self.call_drop_in_place(LocalId(1));
                     }
                 }
@@ -756,8 +786,8 @@ impl<'ir> Interpreter<'ir> {
                     let list = std::mem::take(ptr.borrow_mut().deref_mut());
                     drop(guard);
                     for element in list {
-                        _self.set_local(LocalId(1), element);
-                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.set(LocalId(1), element);
+                        _self.set(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
                         _self.call_drop_in_place(LocalId(2));
                     }
                 }
@@ -766,12 +796,12 @@ impl<'ir> Interpreter<'ir> {
                     drop(guard);
                     for (key, value) in map {
                         // Drop key
-                        _self.set_local(LocalId(1), key);
-                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.set(LocalId(1), key);
+                        _self.set(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
                         _self.call_drop_in_place(LocalId(2));
                         // Drop value
-                        _self.set_local(LocalId(1), value);
-                        _self.set_local(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                        _self.set(LocalId(1), value);
+                        _self.set(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
                         _self.call_drop_in_place(LocalId(2));
                     }
                 }
@@ -841,10 +871,11 @@ impl<'ir> Interpreter<'ir> {
             Value::EnumStruct(ptr) => {
                 let value = ptr.borrow();
                 let TypeInfo {
-                    on_drop: _,
                     name,
                     field_names,
                     variant_names,
+                    on_drop: _,
+                    copy_func: _,
                 } = &self.types[value.type_id.get()];
                 debug_assert_eq!(field_names.len(), value.fields.len());
                 write!(f, "{}", name)?;
@@ -915,52 +946,102 @@ impl<'ir> Interpreter<'ir> {
         }
     }
 
-    fn deepcopy_value(&self, value: &Value) -> Value {
-        match value {
+    fn call_copy(&mut self, arg: LocalId) -> Value {
+        let_unwrap!(Slot::Ptr(ptr) = self.get(arg));
+        let guard = self.deref_ptr(ptr);
+        match guard.deref() {
             Value::Nothing => Value::Nothing,
             Value::Int(int) => Value::Int(*int),
             Value::Bool(bool) => Value::Bool(*bool),
             Value::Char(char) => Value::Char(*char),
             Value::CValue(c_value) => Value::CValue(c_value.clone()),
             Value::CType(c_type) => Value::CType(c_type.clone()),
-            Value::List { ptr, is_string } => self.deepcopy_slice(&ptr.borrow(), *is_string),
-            Value::Map(map) => Value::new_map(
-                (*map.borrow())
-                    .iter()
-                    .map(|(key, value)| (self.deepcopy_value(key), self.deepcopy_value(value))),
-            ),
+            Value::List { ptr, is_string } => {
+                let ptr = ptr.clone();
+                let is_string = *is_string;
+                drop(guard);
+                let elements = (0..ptr.borrow().len()).map(|i| {
+                    let element_ptr = PtrKind::ListIndex {
+                        ptr: ptr.clone(),
+                        index: i,
+                    };
+                    self.set(arg, element_ptr);
+                    self.call_copy(arg)
+                });
+                Value::new_list(elements, is_string)
+            }
+            Value::Map(map_ptr) => {
+                let map_ptr = map_ptr.clone();
+                drop(guard);
+                self.with_stack_frame(3, |_self| {
+                    let mut map = map_ptr.borrow_mut();
+                    // This is so complicated because the current copy_func signature takes
+                    // a reference to the value to copy and does not check whether it is modified.
+                    // This means that copying a map may result in the keys of the original map
+                    // changing, so the original map needs to be updated as well.
+                    let (updated_map, copied_map) = std::mem::take(map.deref_mut())
+                        .into_iter()
+                        .map(|(key, value)| {
+                            // Copy key.
+                            _self.set(LocalId(1), key);
+                            _self.set(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                            let copied_key = _self.call_copy(LocalId(2));
+                            let updated_key = _self.take(LocalId(1)).to_value();
+
+                            // Copy value.
+                            _self.set(LocalId(1), value);
+                            _self.set(LocalId(2), PtrKind::Stack(_self.frame_start + 1));
+                            let copied_value = _self.call_copy(LocalId(2));
+                            let updated_value = _self.take(LocalId(1)).to_value();
+
+                            ((updated_key, updated_value), (copied_key, copied_value))
+                        })
+                        .unzip();
+                    *map = updated_map;
+                    Value::Map(value::new_ptr(copied_map))
+                })
+            }
             Value::Range { start, end } => Value::Range {
                 start: *start,
                 end: *end,
             },
             Value::EnumStruct(ptr) => {
-                let value = ptr.borrow();
-                Value::new_enum_struct(value::EnumStruct {
-                    type_id: value.type_id,
-                    fields: value
-                        .fields
-                        .iter()
-                        .map(|field| self.deepcopy_value(field))
-                        .collect(),
-                    variant: value.variant.as_ref().map(|variant| value::Variant {
+                let ptr = ptr.clone();
+                drop(guard);
+                let enum_struct = ptr.borrow();
+                if let Some(copy_func) = self.types[enum_struct.type_id.get()].copy_func {
+                    return self.call_func(copy_func, &[arg], true).unwrap();
+                }
+                let fields = (0..enum_struct.fields.len())
+                    .map(|i| {
+                        let field_ptr = PtrKind::Field {
+                            ptr: ptr.clone(),
+                            field_index: i,
+                        };
+                        self.set(arg, field_ptr);
+                        self.call_copy(arg)
+                    })
+                    .collect();
+                let variant = enum_struct.variant.as_ref().map(|variant| {
+                    let payload = variant.payload.is_some().then(|| {
+                        let payload_ptr = PtrKind::VariantPayload { ptr: ptr.clone() };
+                        self.set(arg, payload_ptr);
+                        self.call_copy(arg)
+                    });
+                    value::Variant {
                         index: variant.index,
-                        payload: variant
-                            .payload
-                            .as_ref()
-                            .map(|payload| self.deepcopy_value(payload)),
-                    }),
+                        payload,
+                    }
+                });
+                Value::new_enum_struct(value::EnumStruct {
+                    type_id: enum_struct.type_id,
+                    fields,
+                    variant,
                 })
             }
             Value::Dll(ptr) => Value::Dll(ptr.clone()),
             Value::DllFunc(ptr) => Value::DllFunc(ptr.clone()),
         }
-    }
-
-    fn deepcopy_slice(&self, slice: &[Value], is_string: bool) -> Value {
-        Value::new_list(
-            slice.iter().map(|element| self.deepcopy_value(element)),
-            is_string,
-        )
     }
 
     fn value_to_c_value(&self, value: Value, c_type: &CType) -> CValue {

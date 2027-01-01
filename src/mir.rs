@@ -34,6 +34,7 @@ pub struct TypeInfo {
     pub field_names: Vec<String>,
     pub variant_names: Vec<String>,
     pub on_drop: Option<FuncId>,
+    pub copy_func: Option<FuncId>,
 }
 
 // Requires an active context.
@@ -52,6 +53,7 @@ impl From<&thir::EnumStruct> for TypeInfo {
                 .map(|variant| variant.name.0.to_string())
                 .collect(),
             on_drop: type_def.on_drop.map(|(func_id, _)| func_id),
+            copy_func: type_def.copy_func.map(|(func_id, _)| func_id),
         }
     }
 }

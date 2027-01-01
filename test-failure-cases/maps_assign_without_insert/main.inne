@@ -1,3 +1,5 @@
+// NOTE: This test currently always fails because the interpreter does not signal for failure when Rust panics.
+//       Once the panic function has been implemented as builtin, this can be fixed.
 
 var map = {<string, bool>}
 map["does not exist"] = true

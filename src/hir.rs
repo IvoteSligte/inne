@@ -166,6 +166,7 @@ pub struct FuncSignature<'hir> {
 #[derive(Debug, Clone)]
 pub struct EnumStruct {
     pub on_drop: Option<Spanned<FuncId>>,
+    pub copy_func: Option<Spanned<FuncId>>,
     pub id: TypeId,
     pub source_id: SourceId,
     pub name: Name,
@@ -656,6 +657,7 @@ impl<'ast> Module<'ast> {
 #[derive(Default)]
 struct Attrs {
     pub on_drop: Option<Spanned<FuncId>>,
+    pub copy_func: Option<Spanned<FuncId>>,
 }
 
 struct Constructor<'ast> {
@@ -976,7 +978,8 @@ impl<'ast> Constructor<'ast> {
             if name.1 == registered_span {
                 debug_assert_eq!(self.types.len(), type_id.get());
                 self.types.push(EnumStruct {
-                    on_drop: None, // Set in map_module_stmts
+                    on_drop: None,   // Set in map_module_stmts
+                    copy_func: None, // Set in map_module_stmts
                     id: type_id,
                     source_id: self.source_id,
                     name: *name,
@@ -1132,6 +1135,12 @@ impl<'ast> Constructor<'ast> {
                         let (type_id, span, _) = self.type_map.get(&name.0).unwrap();
                         if *span == name.1 {
                             self.types[type_id.get()].on_drop = Some(on_drop);
+                        }
+                    }
+                    if let Some(copy_func) = attrs.copy_func.take() {
+                        let (type_id, span, _) = self.type_map.get(&name.0).unwrap();
+                        if *span == name.1 {
+                            self.types[type_id.get()].copy_func = Some(copy_func);
                         }
                     }
                 }
@@ -1866,29 +1875,43 @@ impl<'ast> Constructor<'ast> {
                     }
                 };
             }
-            name.0.with(|name_str| match name_str {
-                "on_drop" => {
-                    if args.len() != 1 {
-                        self.errors.add(
-                            format!(
-                                "Attribute 'on_drop' takes one argument, but found {}",
-                                args.len(),
-                            ),
-                            name.1,
-                        );
-                        return;
-                    }
-                    let func_name = args[0];
-                    let Some((func_id, _, _)) = self.func_map.get(&func_name.0) else {
-                        self.errors
-                            .add(format!("Unknown function '{}'", func_name.0), func_name.1);
-                        return;
+            name.0.with(|name_str| {
+                macro_rules! check_arg_count {
+                    ($expected_count:expr, $error_message:literal) => {
+                        if args.len() != $expected_count {
+                            self.errors.add(format!($error_message, args.len()), name.1);
+                            return;
+                        }
                     };
-                    set_attr!(on_drop, (*func_id, func_name.1));
                 }
-                _ => {
-                    self.errors
-                        .add(format!("Unknown attribute '{name_str}'"), name.1);
+                macro_rules! get_func {
+                    ($func_name:expr) => {{
+                        let Some((func_id, _, _)) = self.func_map.get(&$func_name.0) else {
+                            self.errors
+                                .add(format!("Unknown function '{}'", $func_name.0), $func_name.1);
+                            return;
+                        };
+                        *func_id
+                    }};
+                }
+                match name_str {
+                    "on_drop" => {
+                        check_arg_count!(1, "Attribute 'on_drop' takes one argument, but found {}");
+                        let func_name = args[0];
+                        set_attr!(on_drop, (get_func!(func_name), func_name.1));
+                    }
+                    "copy_func" => {
+                        check_arg_count!(
+                            1,
+                            "Attribute 'copy_func' takes one argument, but found {}"
+                        );
+                        let func_name = args[0];
+                        set_attr!(copy_func, (get_func!(func_name), func_name.1));
+                    }
+                    _ => {
+                        self.errors
+                            .add(format!("Unknown attribute '{name_str}'"), name.1);
+                    }
                 }
             })
         }

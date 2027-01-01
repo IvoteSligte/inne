@@ -1,0 +1,23 @@
+// Expected output:
+// The copied counter has 0 copies
+// The copied counter has 1 copies
+// The copied counter has 2 copies
+// The final number of copies is 3
+
+@copy_func(print_copy_count)
+type CopyCounter {
+    copies: int
+}
+
+func print_copy_count(counter: ref CopyCounter) -> CopyCounter {
+    print("The copied counter has {counter.copies} copies")
+    return CopyCounter:{
+        copies: counter.copies + 1
+    }
+}
+
+var zero = CopyCounter:{ copies: 0 }
+var one = zero
+var two = one
+var three = two
+print("The final number of copies is {three.copies}")

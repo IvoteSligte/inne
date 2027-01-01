@@ -167,6 +167,9 @@ pub enum PtrKind {
         ptr: Ptr<EnumStruct>,
         field_index: usize,
     },
+    VariantPayload {
+        ptr: Ptr<EnumStruct>,
+    },
     ListIndex {
         ptr: Ptr<List>,
         index: usize,

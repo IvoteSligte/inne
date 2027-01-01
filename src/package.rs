@@ -131,6 +131,7 @@ impl Package {
             .map(
                 |typed_hir::EnumStruct {
                      on_drop,
+                     copy_func,
                      id,
                      source_id,
                      name,
@@ -140,6 +141,7 @@ impl Package {
                  }| {
                     hir::EnumStruct {
                         on_drop: *on_drop,
+                        copy_func: *copy_func,
                         id: *id,
                         source_id: map_source_id!(*source_id),
                         name: map_name!(*name),
@@ -365,6 +367,7 @@ impl Package {
         for type_def in &self.types {
             let typed_hir::EnumStruct {
                 on_drop,
+                copy_func,
                 id: _,
                 source_id,
                 name,
@@ -372,11 +375,13 @@ impl Package {
                 variants,
                 fields,
             } = type_def;
+            let map_spanned_func_id = |(func_id, span): Spanned<FuncId>| {
+                let id = FuncId(func_id_offset + func_id.get());
+                (id, map_span(span))
+            };
             types.push(hir::EnumStruct {
-                on_drop: on_drop.map(|(func_id, span)| {
-                    let id = FuncId(func_id_offset + func_id.get());
-                    (id, map_span(span))
-                }),
+                on_drop: on_drop.map(map_spanned_func_id),
+                copy_func: copy_func.map(map_spanned_func_id),
                 id: TypeId(types.len()),
                 source_id: map_source_id(*source_id),
                 name: map_name(name),
