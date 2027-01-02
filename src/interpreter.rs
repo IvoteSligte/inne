@@ -257,8 +257,8 @@ impl<'ir> Interpreter<'ir> {
                     if i > 0 {
                         std::fmt::Write::write_str(&mut writer, " ").unwrap();
                     }
-                    let value = self.get_deref(*arg_id);
-                    self.write_value(&mut writer, &value, false).unwrap();
+                    let value_guard = self.get_deref(*arg_id);
+                    self.write_value(&mut writer, &value_guard, false).unwrap();
                 }
                 std::fmt::Write::write_str(&mut writer, "\n").unwrap();
                 for arg in args.iter() {
@@ -522,8 +522,10 @@ impl<'ir> Interpreter<'ir> {
                 .into()
             }
             Op::CGetField { value, field_index } => {
-                let_unwrap!(Value::CValue(c_value) = self.take_value(*value));
                 let_unwrap!(Value::Int(field_index) = self.take_value(*field_index));
+                let value_guard = self.get_deref(*value);
+                let_unwrap!(Value::CValue(c_value) = value_guard.deref());
+
                 let Ok(field_index) = i64::try_into(field_index) else {
                     // TODO: Inne-native panic
                     panic!("Field index '{}' is out of bounds", field_index);
@@ -568,27 +570,37 @@ impl<'ir> Interpreter<'ir> {
             Op::DllOpen { path } => unsafe {
                 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
-                let path = self.take_string(*path);
+                let path_guard = self.get_deref(*path);
+                let_unwrap!(
+                    Value::List {
+                        ptr,
+                        is_string: true
+                    } = path_guard.deref()
+                );
+                let mut path = ptr
+                    .borrow()
+                    .iter()
+                    .map(|value| {
+                        let_unwrap!(Value::Char(char) = value);
+                        *char
+                    })
+                    .collect::<String>();
                 // TODO: also try without prefix and/or suffix?
                 // TODO: try with numbers following suffix if an absolute or relative path
                 //       is given instead of just a name (e.g. libraylib.so.6.2.0)?
-                let os_specific_path = {
-                    let mut path = path.clone();
-                    let file_name_start = path
-                        .rfind(std::path::is_separator)
-                        .map(|i| i + 1)
-                        .unwrap_or(0);
-                    if !path[file_name_start..].starts_with(DLL_PREFIX) {
-                        path.insert_str(file_name_start, DLL_PREFIX);
-                    }
-                    if !path.ends_with(DLL_SUFFIX) {
-                        path += DLL_SUFFIX;
-                    }
-                    path
-                };
-                let dll = libloading::Library::new(&os_specific_path).unwrap_or_else(|err| {
+                let file_name_start = path
+                    .rfind(std::path::is_separator)
+                    .map(|i| i + 1)
+                    .unwrap_or(0);
+                if !path[file_name_start..].starts_with(DLL_PREFIX) {
+                    path.insert_str(file_name_start, DLL_PREFIX);
+                }
+                if !path.ends_with(DLL_SUFFIX) {
+                    path += DLL_SUFFIX;
+                }
+                let dll = libloading::Library::new(&path).unwrap_or_else(|err| {
                     // TODO: error handling (maybe even give a Result to the user)
-                    panic!("Failed to load DLL '{os_specific_path}': {err}")
+                    panic!("Failed to load DLL '{path}': {err}")
                 });
                 Value::Dll(value::new_ptr(Dll { path, inner: dll })).into()
             },
@@ -598,21 +610,16 @@ impl<'ir> Interpreter<'ir> {
                 arg_types,
                 return_type,
             } => {
-                let (
-                    Value::Dll(dll),
+                let_unwrap!(
                     Value::List {
                         ptr: arg_types,
                         is_string: false,
-                    },
-                    Value::CType(return_type),
-                ) = (
-                    self.take_value(*dll),
-                    self.take_value(*arg_types),
-                    self.take_value(*return_type),
-                )
-                else {
-                    unreachable!()
-                };
+                    } = self.take_value(*arg_types)
+                );
+                let_unwrap!(Value::CType(return_type) = self.take_value(*return_type));
+                let dll_guard = self.get_deref(*dll);
+                let_unwrap!(Value::Dll(dll) = dll_guard.deref());
+
                 let name = self.take_string(*name);
                 let arg_types = arg_types.borrow();
                 let arg_types = arg_types
@@ -646,16 +653,15 @@ impl<'ir> Interpreter<'ir> {
                 }
             }
             Op::DllCall { dll_func, arg_list } => {
-                let (
-                    Value::DllFunc(dll_func),
+                let_unwrap!(
                     Value::List {
                         ptr: arg_list,
                         is_string: false,
-                    },
-                ) = (self.take_value(*dll_func), self.take_value(*arg_list))
-                else {
-                    unreachable!();
-                };
+                    } = self.take_value(*arg_list)
+                );
+                let dll_func_guard = self.get_deref(*dll_func);
+                let_unwrap!(Value::DllFunc(dll_func) = dll_func_guard.deref());
+
                 let dll_func = dll_func.borrow();
                 let arg_list = arg_list.borrow();
                 let arg_list = arg_list.iter().map(|value| match value {
