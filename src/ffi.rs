@@ -7,13 +7,15 @@ macro_rules! def_c_type {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum CType {
             $($name,)*
-            Struct(CStructType)
+            Void,
+            Struct(CStructType),
         }
 
         impl CType {
             pub fn size(&self) -> usize {
                 match self {
                     $(Self::$name => size_of::<$type>(),)*
+                    Self::Void => 0,
                     Self::Struct(r#struct) => r#struct.size(),
                 }
             }
@@ -21,6 +23,7 @@ macro_rules! def_c_type {
             pub fn align(&self) -> usize {
                 match self {
                     $(Self::$name => align_of::<$type>(),)*
+                    Self::Void => align_of::<()>(),
                     Self::Struct(r#struct) => r#struct.align(),
                 }
             }
@@ -30,6 +33,7 @@ macro_rules! def_c_type {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str(match self {
                     $(Self::$name => $string,)*
+                    Self::Void => "void",
                     Self::Struct(r#struct) => return r#struct.fmt(f),
                 })
             }
@@ -41,6 +45,7 @@ macro_rules! def_c_type {
             fn try_from(value: &str) -> Result<Self, Self::Error> {
                 match value {
                     $($string => Ok(Self::$name),)*
+                    "void" => Ok(Self::Void),
                     _ => Err(())
                 }
             }
@@ -49,6 +54,7 @@ macro_rules! def_c_type {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum CValue {
             $($name($type),)*
+            Void,
             Struct(CStructValue)
         }
 
@@ -56,6 +62,7 @@ macro_rules! def_c_type {
             pub fn as_libffi_arg(&self) -> libffi::Arg<'_> {
                 match self {
                     $(Self::$name(value) => libffi::Arg::new(value),)*
+                    Self::Void => panic!("Cannot use void as libffi argument"),
                     Self::Struct(r#struct) => r#struct.as_libffi_arg(),
                 }
             }
@@ -63,35 +70,24 @@ macro_rules! def_c_type {
             pub fn as_libffi_ret(&mut self) -> libffi::Ret<'_> {
                 match self {
                     $(Self::$name(value) => libffi::Ret::new(value),)*
+                    Self::Void => libffi::Ret::void(),
                     Self::Struct(r#struct) => r#struct.as_libffi_ret(),
                 }
             }
 
             pub fn get_field(&self, index: usize) -> Result<Self, GetFieldError> {
-                match self {
-                    $(Self::$name(_) => {
-                        return Err(GetFieldError::NotAStruct { c_type: CType::$name });
-                    })*
-                    Self::Struct(r#struct) => r#struct
-                        .get_field(index)
-                        .ok_or(GetFieldError::IndexOutOfBounds {
-                            num_fields: r#struct.field_types().len()
-                        }),
-                }
-            }
-
-            pub fn get_ptr(&self) -> Self {
-                // TODO: Should this take &mut self?
-                //       Since the pointer is often used to mutate the inner value.
-                match self {
-                    $(Self::$name(value) => Self::UintPtrT(value as *const _ as _),)*
-                    Self::Struct(r#struct) => r#struct.get_ptr(),
-                }
+                let c_type = match self {
+                    $(Self::$name(_) => CType::$name,)*
+                    Self::Void => CType::Void,
+                    Self::Struct(r#struct) => return r#struct.get_field(index),
+                };
+                Err(GetFieldError::NotAStruct { c_type })
             }
 
             pub fn has_type(&self, c_type: &CType) -> bool {
                 match (self, c_type) {
                     $((Self::$name(_), CType::$name) => true,)*
+                    (Self::Void, CType::Void) => true,
                     (Self::Struct(r#struct), CType::Struct(struct_type)) => {
                         r#struct.r#type == *struct_type
                     }
@@ -102,6 +98,7 @@ macro_rules! def_c_type {
             pub fn get_type(&self) -> CType {
                 match self {
                     $(Self::$name(_) => CType::$name,)*
+                    Self::Void => CType::Void,
                     Self::Struct(r#struct) => CType::Struct(r#struct.r#type.clone()),
                 }
             }
@@ -111,6 +108,7 @@ macro_rules! def_c_type {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 match self {
                     $(Self::$name(value) => write!(f, "({}){:?}", $string, value),)*
+                    Self::Void => write!(f, "void"),
                     Self::Struct(r#struct) => r#struct.fmt(f),
                 }
             }
@@ -139,30 +137,29 @@ macro_rules! def_c_type {
                 self.r#type.fields()
             }
 
-            pub fn get_field(&self, index: usize) -> Option<CValue> {
+            pub fn get_field(&self, index: usize) -> Result<CValue, GetFieldError> {
                 let Self { bytes, r#type } = self;
                 let Some(&offset) = r#type.field_offsets().get(index) else {
-                    return None;
+                    return Err(GetFieldError::IndexOutOfBounds {
+                        num_fields: r#type.fields().len()
+                    });
                 };
                 let field_type = &r#type.fields()[index];
-                Some(match field_type {
+                match field_type {
                     // SAFETY: Alignment is checked.
                     // It should be correct by construction, but Self::Struct
                     // can be filled with garbage as it is public.
                     $(CType::$name => unsafe {
                         let ptr = &bytes[offset] as *const u8 as *const $type;
                         assert!(ptr.is_aligned());
-                        CValue::$name(*ptr)
+                        Ok(CValue::$name(*ptr))
                     })*
+                    CType::Void => Ok(CValue::Void),
                     CType::Struct(struct_type) => {
                         let bytes = bytes[offset..offset + struct_type.size()].to_vec();
-                        CValue::Struct(Self { bytes, r#type: struct_type.clone() } )
+                        Ok(CValue::Struct(Self { bytes, r#type: struct_type.clone() } ))
                     }
-                })
-            }
-
-            pub fn get_ptr(&self) -> CValue {
-                CValue::UintPtrT(self.bytes.as_ptr() as _)
+                }
             }
 
             pub fn as_libffi_arg(&self) -> libffi::Arg<'_> {
@@ -200,7 +197,6 @@ def_c_type! {
     Uint32T: u32 = "uint32_t",
     Int64T: i64 = "int64_t",
     Uint64T: u64 = "uint64_t",
-    Void: () = "void",
 }
 
 impl CType {

@@ -518,7 +518,7 @@ impl<'ir> Interpreter<'ir> {
                         Ok(int) => Value::Int(int),
                         Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
                     },
-                    CValue::Void(()) => Value::Nothing,
+                    CValue::Void => Value::Nothing,
                     CValue::Struct { .. } => unreachable!(),
                 }
                 .into()
@@ -530,14 +530,14 @@ impl<'ir> Interpreter<'ir> {
 
                 let Ok(field_index) = i64::try_into(field_index) else {
                     // TODO: Inne-native panic
-                    panic!("Field index '{}' is out of bounds", field_index);
+                    panic!("Field index {} is out of bounds", field_index);
                 };
                 match c_value.get_field(field_index) {
                     Ok(field_value) => Value::CValue(field_value).into(),
                     Err(GetFieldError::IndexOutOfBounds { num_fields }) => {
                         // TODO: Inne-native panic
                         panic!(
-                            "Field index '{}' is out of bounds for type with {} fields",
+                            "Field index {} is out of bounds for type with {} fields",
                             field_index, num_fields
                         );
                     }

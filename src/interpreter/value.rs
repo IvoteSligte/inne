@@ -316,7 +316,7 @@ impl DllFunc {
                 .zip(&self.arg_types)
                 .enumerate()
                 .map(|(index, (c_value, expected_c_type))| {
-                    debug_assert!(!matches!(c_value, CValue::Void(())));
+                    debug_assert!(!matches!(c_value, CValue::Void));
                     if !c_value.has_type(expected_c_type) {
                         return Err(DllFuncCallError::InvalidArgType {
                             index,
@@ -334,6 +334,10 @@ impl DllFunc {
                         $(CType::$variant => CValue::$variant(
                             self.cif.call(code_ptr, &args),
                         ),)*
+                        CType::Void => {
+                            self.cif.call_return_into(code_ptr, &args, libffi::Ret::void());
+                            CValue::Void
+                        },
                         CType::Struct(struct_type) => {
                             let mut return_value = CStructValue::new(struct_type.clone());
                             self.cif.call_return_into(
@@ -348,7 +352,7 @@ impl DllFunc {
             }
             Ok(call!(
                 Char, Int, Uint, SizeT, UintPtrT, Int8T, Uint8T, Int16T, Uint16T, Int32T, Uint32T,
-                Int64T, Uint64T, Void
+                Int64T, Uint64T
             ))
         }
     }
