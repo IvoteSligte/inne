@@ -500,15 +500,25 @@ impl<'ir> Interpreter<'ir> {
                 let Value::CValue(c_value) = self.take_value(*value) else {
                     unreachable!()
                 };
+                macro_rules! to_int_checked {
+                    ($value:ident) => {
+                        match Int::try_from($value) {
+                            Ok(int) => Value::Int(int),
+                            Err(_) => panic!("C value '{}' does not fit in an Inne int", $value),
+                        }
+                    };
+                }
                 match c_value {
                     // C characters fit in u8.
                     CValue::Char(c_char) => Value::Char(char::from(c_char as u8)),
-                    CValue::Int(c_int) => Value::Int(c_int as _),
-                    CValue::Uint(c_int) => Value::Int(c_int as _),
-                    CValue::SizeT(c_int) | CValue::UintPtrT(c_int) => match Int::try_from(c_int) {
-                        Ok(int) => Value::Int(int),
-                        Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
-                    },
+                    CValue::UChar(c_int) => Value::Int(c_int as _),
+                    CValue::Int(c_int) => to_int_checked!(c_int),
+                    CValue::Uint(c_int) => to_int_checked!(c_int),
+                    CValue::Long(c_int) => to_int_checked!(c_int),
+                    CValue::ULong(c_int) => to_int_checked!(c_int),
+                    CValue::LongLong(c_int) => to_int_checked!(c_int),
+                    CValue::ULongLong(c_int) => to_int_checked!(c_int),
+                    CValue::SizeT(c_int) | CValue::UintPtrT(c_int) => to_int_checked!(c_int),
                     CValue::Int8T(c_int) => Value::Int(c_int as _),
                     CValue::Uint8T(c_int) => Value::Int(c_int as _),
                     CValue::Int16T(c_int) => Value::Int(c_int as _),
@@ -516,10 +526,7 @@ impl<'ir> Interpreter<'ir> {
                     CValue::Int32T(c_int) => Value::Int(c_int as _),
                     CValue::Uint32T(c_int) => Value::Int(c_int as _),
                     CValue::Int64T(c_int) => Value::Int(c_int),
-                    CValue::Uint64T(c_int) => match Int::try_from(c_int) {
-                        Ok(int) => Value::Int(int),
-                        Err(_) => panic!("C value '{value}' does not fit in an Inne int"),
-                    },
+                    CValue::Uint64T(c_int) => to_int_checked!(c_int),
                     CValue::Void => Value::Nothing,
                     CValue::Struct { .. } => unreachable!(),
                 }

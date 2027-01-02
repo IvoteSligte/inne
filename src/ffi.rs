@@ -185,8 +185,13 @@ macro_rules! def_c_type {
 
 def_c_type! {
     Char: std::ffi::c_char = "char",
+    UChar: std::ffi::c_uchar = "uchar",
     Int: std::ffi::c_int = "int",
     Uint: std::ffi::c_uint = "uint",
+    Long: std::ffi::c_long = "long",
+    ULong: std::ffi::c_long = "ulong",
+    LongLong: std::ffi::c_long = "longlong",
+    ULongLong: std::ffi::c_long = "ulonglong",
     SizeT: usize = "size_t",
     UintPtrT: usize = "uintptr_t",
     Int8T: i8 = "int8_t",
@@ -203,8 +208,13 @@ impl CType {
     pub fn to_inne_type(&self) -> Option<hir::Type> {
         Some(match self {
             CType::Char => hir::Type::Char,
-            CType::Int
+            CType::UChar
+            | CType::Int
             | CType::Uint
+            | CType::Long
+            | CType::ULong
+            | CType::LongLong
+            | CType::ULongLong
             | CType::SizeT
             | CType::Int8T
             | CType::Uint8T
@@ -223,8 +233,13 @@ impl CType {
     pub fn to_libffi_type(&self) -> libffi::Type {
         match self {
             CType::Char => libffi::Type::c_schar(),
+            CType::UChar => libffi::Type::c_uchar(),
             CType::Int => libffi::Type::c_int(),
             CType::Uint => libffi::Type::c_uint(),
+            CType::Long => libffi::Type::c_long(),
+            CType::ULong => libffi::Type::c_ulong(),
+            CType::LongLong => libffi::Type::c_longlong(),
+            CType::ULongLong => libffi::Type::c_ulonglong(),
             CType::SizeT => libffi::Type::usize(),
             CType::UintPtrT => libffi::Type::pointer(),
             CType::Int8T => libffi::Type::i8(),

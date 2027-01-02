@@ -351,8 +351,8 @@ impl DllFunc {
                 }
             }
             Ok(call!(
-                Char, Int, Uint, SizeT, UintPtrT, Int8T, Uint8T, Int16T, Uint16T, Int32T, Uint32T,
-                Int64T, Uint64T
+                Char, UChar, Int, Uint, Long, ULong, LongLong, ULongLong, SizeT, UintPtrT, Int8T,
+                Uint8T, Int16T, Uint16T, Int32T, Uint32T, Int64T, Uint64T
             ))
         }
     }
