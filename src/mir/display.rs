@@ -159,9 +159,17 @@ impl std::fmt::Display for Stmt {
                 }
                 f.write_str(")")
             }
-            Print { args } => {
+            Print { args, newline } => {
                 write!(f, "Print")?;
-                write_tuple(args, f)
+                f.write_str("(")?;
+                write_comma_separated(f, args.iter().map(|id| format!("_{id}")))?;
+                if !newline {
+                    if !args.is_empty() {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str("newline=false")?;
+                }
+                f.write_str(")")
             }
             Len(local_id) => write!(f, "Len(_{local_id})"),
             Contains {

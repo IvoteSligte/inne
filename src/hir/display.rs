@@ -262,7 +262,14 @@ impl std::fmt::Display for Expr {
                 f.write_str("\"")
             }
             Expr::Builtin(builtin) => match builtin {
-                Builtin::Print { args } => write_call(f, "print", args),
+                Builtin::Print {
+                    args,
+                    newline: true,
+                } => write_call(f, "print", args),
+                Builtin::Print {
+                    args,
+                    newline: false,
+                } => write_call(f, "print_no_line", args),
                 Builtin::Len { collection } => write_call(f, "len", [&**collection]),
                 Builtin::Contains { collection, key } => {
                     write_call(f, "contains", [&**collection, &**key])

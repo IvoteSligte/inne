@@ -313,7 +313,7 @@ pub fn expr_find_inner(
         }) => segments.iter().for_each(|(_, expr)| expr_find!(expr)),
         Expr::Builtin(builtin) => match builtin {
             // TODO: call f with Id::Print and other builtins
-            Builtin::Print { args } => expr_find!(each args),
+            Builtin::Print { args, newline: _ } => expr_find!(each args),
             Builtin::Len { collection } => expr_find!(collection),
             Builtin::Contains { collection, key } => expr_find!(collection, key),
             Builtin::Push { list, value } => expr_find!(list, value),

@@ -196,6 +196,7 @@ pub enum Op {
     GetPayload(LocalId),
     Print {
         args: Vec<LocalId>,
+        newline: bool,
     },
     Len(LocalId),
     Contains {
@@ -889,8 +890,9 @@ impl Constructor {
             self.map_expr(&arg.0, New, ownership, builder)
         };
         let op = match builtin {
-            thir::Builtin::Print { args } => Op::Print {
+            thir::Builtin::Print { args, newline } => Op::Print {
                 args: args.iter().map(|arg| map(arg, DontCare)).collect(),
+                newline: *newline,
             },
             thir::Builtin::Len { collection } => Op::Len(map(collection, DontCare)),
             thir::Builtin::Contains { collection, key } => Op::Contains {

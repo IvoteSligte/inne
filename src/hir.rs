@@ -332,6 +332,7 @@ pub struct Call {
 pub enum Builtin {
     Print {
         args: Vec<SpannedExpr>,
+        newline: bool,
     },
     Len {
         collection: Box<SpannedExpr>,
@@ -1455,7 +1456,8 @@ impl<'ast> Constructor<'ast> {
                 }
             }
             return Expr::Builtin(match name_str {
-                "print" => Builtin::Print { args },
+                "print" => Builtin::Print { args, newline: true },
+                "print_no_line" => Builtin::Print { args, newline: false},
                 "len" => {
                     check_arg_count!(1, "'len' {} takes one argument, either a list or a map");
                     get_args!(collection);

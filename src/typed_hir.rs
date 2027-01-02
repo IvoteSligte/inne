@@ -955,7 +955,7 @@ impl<'hir> TypeChecker<'hir> {
 
     fn check_builtin(&mut self, (builtin, span): Spanned<&mut Builtin>) -> Type {
         match builtin {
-            Builtin::Print { args } => {
+            Builtin::Print { args, newline: _ } => {
                 // print(...) accepts any number of arguments of any type.
                 for arg in args {
                     self.check_expr(arg, Owned);

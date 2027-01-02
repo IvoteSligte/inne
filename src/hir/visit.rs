@@ -89,7 +89,7 @@ pub fn on_expr(expr: &mut Spanned<Expr>, f: &impl Fn(&mut Spanned<Expr>)) {
         Int(_) | Bool(_) | Char(_) | String(_) | Var(_) | Global(_) | EmptyList(_)
         | EmptyMap(_) | Unknown => {}
         Builtin(builtin) => match builtin {
-            Builtin::Print { args } => on_expr!(each args),
+            Builtin::Print { args, newline: _ } => on_expr!(each args),
             Builtin::Len { collection } => on_expr!(*collection),
             Builtin::Contains { collection, key } => on_expr!(*collection, *key),
             Builtin::Push { list, value } => on_expr!(*list, *value),

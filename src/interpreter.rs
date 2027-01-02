@@ -243,7 +243,7 @@ impl<'ir> Interpreter<'ir> {
             }
             Op::Constant(value) => Value::from(value.clone()).into(),
             Op::Call { func_id, args } => self.call_func(*func_id, args, true).unwrap().into(),
-            Op::Print { args } => {
+            Op::Print { args, newline } => {
                 struct StdoutWriter(Stdout);
 
                 impl std::fmt::Write for StdoutWriter {
@@ -260,7 +260,9 @@ impl<'ir> Interpreter<'ir> {
                     let value_guard = self.get_deref(*arg_id);
                     self.write_value(&mut writer, &value_guard, false).unwrap();
                 }
-                std::fmt::Write::write_str(&mut writer, "\n").unwrap();
+                if *newline {
+                    std::fmt::Write::write_str(&mut writer, "\n").unwrap();
+                }
                 for arg in args.iter() {
                     self.call_drop(*arg);
                 }
