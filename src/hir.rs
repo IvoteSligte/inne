@@ -680,6 +680,7 @@ struct Constructor<'ast> {
     scopes: Vec<HashMap<SymbolId, Spanned<Var>>>,
     cycle_checker: CycleChecker,
     main_func_symbol_id: SymbolId,
+    is_global_scope: bool,
 
     /// Spans of variables defined in the current function.
     local_spans: Vec<Span>,
@@ -724,6 +725,7 @@ impl<'ast> Constructor<'ast> {
             types,
             globals,
             main_func_id: FuncId::UNKNOWN,
+            is_global_scope: true,
             errors: Errors::new(),
             source_id: SourceId::DEFAULT,
             func_map: FuncMap::new(),
@@ -1001,7 +1003,7 @@ impl<'ast> Constructor<'ast> {
         self.swap_with_module(index);
 
         debug_assert!(self.local_spans.is_empty());
-        let stmts = self.map_scope(stmts);
+        let stmts = self.map_scope(stmts, true);
         if is_current_main {
             debug_assert_eq!(self.main_func_id.get(), self.funcs.len());
             self.funcs.push(Func {
@@ -1031,10 +1033,13 @@ impl<'ast> Constructor<'ast> {
         std::mem::swap(&mut self.modules[index].source_id, &mut self.source_id);
     }
 
-    fn in_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    fn in_scope<T>(&mut self, is_global_scope: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved_is_global_scope = self.is_global_scope;
+        self.is_global_scope = is_global_scope;
         self.scopes.push(HashMap::new());
         let value = f(self);
         self.scopes.pop();
+        self.is_global_scope = saved_is_global_scope;
         value
     }
 
@@ -1055,8 +1060,8 @@ impl<'ast> Constructor<'ast> {
     }
 
     #[must_use]
-    fn map_scope(&mut self, stmts: &'ast [ast::Stmt]) -> Vec<Stmt> {
-        self.in_scope(|_self| _self.map_stmts(stmts))
+    fn map_scope(&mut self, stmts: &'ast [ast::Stmt], is_global_scope: bool) -> Vec<Stmt> {
+        self.in_scope(is_global_scope, |_self| _self.map_stmts(stmts))
     }
 
     #[must_use]
@@ -1072,7 +1077,7 @@ impl<'ast> Constructor<'ast> {
                     return_type,
                     body,
                 }) => {
-                    if self.scopes.len() > 1 {
+                    if !self.is_global_scope {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
                             "Functions cannot be defined inside braced blocks or other functions.",
@@ -1097,7 +1102,7 @@ impl<'ast> Constructor<'ast> {
 
                     // Functions cannot access variables in the global scope.
                     let global_scopes = std::mem::take(&mut self.scopes);
-                    self.in_scope(|_self| {
+                    self.in_scope(false, |_self| {
                         _self.with_generics(generics, |_self| {
                             let global_vars = std::mem::take(&mut _self.local_spans);
                             let params =
@@ -1125,7 +1130,7 @@ impl<'ast> Constructor<'ast> {
                     self.cycle_checker.clear_current_def();
                 }
                 ast::StmtKind::EnumStruct(ast::EnumStruct { name, .. }) => {
-                    if self.scopes.len() > 1 {
+                    if !self.is_global_scope {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
                             "Types cannot be defined inside braced blocks or functions.",
@@ -1147,7 +1152,7 @@ impl<'ast> Constructor<'ast> {
                     }
                 }
                 ast::StmtKind::Import(ast::Import { path, items: _ }) => {
-                    if self.scopes.len() > 1 {
+                    if !self.is_global_scope {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
                             "Imports cannot be used inside braced blocks or functions.",
@@ -1157,7 +1162,7 @@ impl<'ast> Constructor<'ast> {
                     }
                 }
                 ast::StmtKind::Global(ast::Global { name, value }) => {
-                    if self.scopes.len() > 1 {
+                    if !self.is_global_scope {
                         // TODO: add outer function (if any) as context
                         self.errors.add(
                             "Globals cannot be defined inside braced blocks or functions.",
@@ -1213,24 +1218,24 @@ impl<'ast> Constructor<'ast> {
                 }) => {
                     let mut choices = vec![Choice {
                         cond: self.map_expr(cond),
-                        then: self.map_scope(then),
+                        then: self.map_scope(then, false),
                     }];
                     choices.extend(else_ifs.iter().map(|(cond, then)| Choice {
                         cond: self.map_expr(cond),
-                        then: self.map_scope(then),
+                        then: self.map_scope(then, false),
                     }));
                     out_stmts.push(Stmt::If(If {
                         choices,
-                        r#else: r#else.as_ref().map(|r#else| self.map_scope(r#else)),
+                        r#else: r#else.as_ref().map(|r#else| self.map_scope(r#else, false)),
                     }))
                 }
                 ast::StmtKind::Match(ast::Match { expr, arms }) => {
                     let expr = self.map_expr(expr);
-                    let arms = self.in_scope(|_self| {
+                    let arms = self.in_scope(false, |_self| {
                         arms.iter()
                             .map(|ast::MatchArm { pattern, body }| MatchArm {
                                 pattern: _self.map_pattern(pattern),
-                                body: _self.map_scope(body),
+                                body: _self.map_scope(body, false),
                             })
                             .collect()
                     });
@@ -1238,7 +1243,7 @@ impl<'ast> Constructor<'ast> {
                 }
                 ast::StmtKind::For(ast::For { var, iter, body }) => {
                     let iter = self.map_expr(iter);
-                    self.in_scope(|_self| {
+                    self.in_scope(false, |_self| {
                         let (var_id, _) = _self.add_local(*var, false);
                         let body = _self.map_stmts(body);
                         out_stmts.push(Stmt::For(For {
@@ -1252,11 +1257,11 @@ impl<'ast> Constructor<'ast> {
                 ast::StmtKind::While(ast::While { cond, body }) => {
                     out_stmts.push(Stmt::While(While {
                         cond: self.map_expr(cond),
-                        body: self.map_scope(body),
+                        body: self.map_scope(body, false),
                     }))
                 }
                 ast::StmtKind::Loop(ast::Loop { body }) => out_stmts.push(Stmt::Loop(Loop {
-                    body: self.map_scope(body),
+                    body: self.map_scope(body, false),
                 })),
                 ast::StmtKind::Break(span) => out_stmts.push(Stmt::Break(*span)),
                 ast::StmtKind::Continue(span) => out_stmts.push(Stmt::Continue(*span)),
