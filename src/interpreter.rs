@@ -461,11 +461,13 @@ impl<'ir> Interpreter<'ir> {
                 _ => unreachable!(),
             },
             Op::Copy(local_id) => self.call_copy(*local_id).into(),
-            Op::Global(global_id) => match &self.stack[global_id.get()] {
-                // Shallow copy, since the value cannot be mutated anyway.
-                Slot::Value(value) => value.clone().into(),
-                _ => unreachable!(),
-            },
+            Op::Global(global_id) => self
+                .with_stack_frame(2, |s| {
+                    let ptr = PtrKind::Stack(global_id.get());
+                    s.set(LocalId(1), ptr);
+                    s.call_copy(LocalId(1))
+                })
+                .into(),
             Op::ProjectDir { path } => Value::new_string(path.chars()).into(),
             Op::Nothing => Value::Nothing.into(),
             Op::Drop(local_id) => {

@@ -395,6 +395,7 @@ impl Constructor {
             args: Vec::new(),
         };
         let _ = builder.push_op(call_main, New);
+        // TODO: drop globals (including those of dependencies)
         builder.finish_block(Branch::Return);
         builder.build()
     }
